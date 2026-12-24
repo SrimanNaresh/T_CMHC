@@ -48,7 +48,7 @@ function WhatsAppNumber({ slot, f, setF, saved, onRemove }) {
           </div>
         </Field>
         <Field label={`${owner} WhatsApp Number${slot === 2 ? ' 2' : ''}`} hint="10-digit mobile, or with country code">
-          <Input inputMode="tel" placeholder="e.g. 98765 43210" value={f[noKey] || ''} onChange={(e) => setF({ ...f, [noKey]: e.target.value })} />
+          <Input inputMode="tel" placeholder="e.g. 98765 01234" value={f[noKey] || ''} onChange={(e) => setF({ ...f, [noKey]: e.target.value })} />
         </Field>
         {onRemove && <div className="flex items-center"><Button variant="ghost" size="sm" icon={Trash2} onClick={onRemove}>Remove second number</Button></div>}
       </div>
