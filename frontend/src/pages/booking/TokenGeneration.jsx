@@ -1,15 +1,16 @@
 import { useEffect, useState } from 'react';
-import { Save, RotateCcw, Copy, Pencil, Trash2, Check, Sun, Sunset, Coffee, CalendarOff, AlertCircle, MapPin } from 'lucide-react';
+import { Save, RotateCcw, Copy, Pencil, Trash2, Check, Plus, CalendarDays, Sun, Sunset, Coffee, CalendarOff, AlertCircle, MapPin, Stethoscope } from 'lucide-react';
 import api, { errMsg } from '../../lib/api';
 import { Button, PageHeader, Select, TimeInput12, useToast } from '../../components/ui';
-import { useBranches } from '../../lib/branches';
+import { useBranches, worksAt } from '../../lib/branches';
+import { DOCTOR_TONES, NO_DOCTOR, initials, toneOf } from '../../lib/tones';
 import { fClock } from '../../lib/fmt';
 
 const DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 // The rows of each day: a Morning and an Evening session.
 const ROWS = [
-  { key: 'Clinic|Morning', vt: 'Clinic', session: 'Morning', def: { FromTime: '09:00', ToTime: '13:00', BreakFrom: '', BreakTo: '', TokenMinutes: '15', BranchId: '' } },
-  { key: 'Clinic|Evening', vt: 'Clinic', session: 'Evening', def: { FromTime: '16:00', ToTime: '20:00', BreakFrom: '', BreakTo: '', TokenMinutes: '15', BranchId: '' } },
+  { key: 'Clinic|Morning', vt: 'Clinic', session: 'Morning', def: { FromTime: '09:00', ToTime: '13:00', BreakFrom: '', BreakTo: '', TokenMinutes: '15', BranchId: '', DoctorId: '', more: [] } },
+  { key: 'Clinic|Evening', vt: 'Clinic', session: 'Evening', def: { FromTime: '16:00', ToTime: '20:00', BreakFrom: '', BreakTo: '', TokenMinutes: '15', BranchId: '', DoctorId: '', more: [] } },
 ];
 const FULL_DAY = { Mon: 'Monday', Tue: 'Tuesday', Wed: 'Wednesday', Thu: 'Thursday', Fri: 'Friday', Sat: 'Saturday', Sun: 'Sunday' };
 const TODAY = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][new Date().getDay()];
@@ -19,7 +20,25 @@ const ROW_LOOK = {
   'Clinic|Evening': { icon: Sunset, label: 'Evening', dot: 'bg-indigo-100 text-indigo-600' },
 };
 
+// Fixed colours: a day by its tile, a branch by its card, a doctor by the badge and name.
+const DAY_TONE = {
+  Mon: { solid: 'bg-indigo-600', soft: 'bg-indigo-100 text-indigo-800' }, Tue: { solid: 'bg-emerald-700', soft: 'bg-emerald-100 text-emerald-800' },
+  Wed: { solid: 'bg-sky-700', soft: 'bg-sky-100 text-sky-800' }, Thu: { solid: 'bg-amber-700', soft: 'bg-amber-100 text-amber-900' },
+  Fri: { solid: 'bg-rose-600', soft: 'bg-rose-100 text-rose-800' }, Sat: { solid: 'bg-violet-600', soft: 'bg-violet-100 text-violet-800' },
+  Sun: { solid: 'bg-red-700', soft: 'bg-red-100 text-red-800' },
+};
+const BRANCH_TONES = [
+  { card: 'border-sky-200 border-l-sky-500 from-sky-100/70', pill: 'bg-sky-600' },
+  { card: 'border-orange-200 border-l-orange-500 from-orange-100/70', pill: 'bg-orange-700' },
+  { card: 'border-emerald-200 border-l-emerald-500 from-emerald-100/70', pill: 'bg-emerald-700' },
+  { card: 'border-fuchsia-200 border-l-fuchsia-500 from-fuchsia-100/70', pill: 'bg-fuchsia-700' },
+  { card: 'border-yellow-300 border-l-yellow-500 from-yellow-100/70', pill: 'bg-yellow-700' },
+  { card: 'border-indigo-200 border-l-indigo-500 from-indigo-100/70', pill: 'bg-indigo-600' },
+];
+const NO_BRANCH = { card: 'border-ink-200 border-l-ink-400 from-ink-50', pill: 'bg-ink-500' };
 const toMin = (hm) => { const m = /^(\d{1,2}):(\d{2})/.exec(hm || ''); return m ? Number(m[1]) * 60 + Number(m[2]) : null; };
+// Every time slot of a session: the first doctor's (the row itself), then the other doctors' (more).
+const slotsIn = (r) => (r.on ? [r, ...r.more.map((x) => ({ ...x, on: true }))] : []);
 // Same rule as the server: From..To in steps of the minutes, skipping tokens that overlap the break.
 function countTokens(f) {
   if (!f.on) return 0;
@@ -33,6 +52,8 @@ function countTokens(f) {
   }
   return n;
 }
+
+const countRow = (r) => slotsIn(r).reduce((n, x) => n + countTokens(x), 0);
 
 const addMin = (hm, n) => { const t = toMin(hm); if (t == null) return ''; const v = Math.min(Math.max(t + n, 0), 24 * 60 - 1); return `${String(Math.floor(v / 60)).padStart(2, '0')}:${String(v % 60).padStart(2, '0')}`; };
 // What is wrong with one open row's timing (same checks as the server), or ''.
@@ -49,13 +70,16 @@ function rowError(r) {
   if (!countTokens(r)) return 'this timing gives no tokens';
   return '';
 }
+// Can these two time slots be the same doctor? "Any doctor" counts as everyone.
+const sameDoctor = (a, b) => !a.DoctorId || !b.DoctorId || a.DoctorId === b.DoctorId;
 const breakBad = (r) => { const e = rowError(r); return e.includes('break') || e.includes('Break'); };
 
 // Saved rows -> { Mon: { 'Clinic|Morning': {on, FromTime, ...}, ... }, ... }. Missing timings are off, with defaults.
+const slotForm = (r) => ({ FromTime: r.FromTime, ToTime: r.ToTime, BreakFrom: r.BreakFrom || '', BreakTo: r.BreakTo || '', TokenMinutes: String(r.TokenMinutes), BranchId: r.BranchId ? String(r.BranchId) : '', DoctorId: r.DoctorId ? String(r.DoctorId) : '' });
 const toForm = (saved) => Object.fromEntries(DAYS.map((d) => [d, Object.fromEntries(ROWS.map((row) => {
-  const r = saved?.days?.find((x) => x.DayName === d && (x.VisitType || 'Clinic') === row.vt && (x.Session || '') === row.session);
+  const [r, ...more] = (saved?.days || []).filter((x) => x.DayName === d && (x.VisitType || 'Clinic') === row.vt && (x.Session || '') === row.session);
   return [row.key, r
-    ? { on: true, FromTime: r.FromTime, ToTime: r.ToTime, BreakFrom: r.BreakFrom || '', BreakTo: r.BreakTo || '', TokenMinutes: String(r.TokenMinutes), BranchId: r.BranchId ? String(r.BranchId) : '' }
+    ? { on: true, ...slotForm(r), more: more.map(slotForm) }
     : { on: false, ...row.def }];
 }))]));
 
@@ -66,12 +90,28 @@ export default function TokenGeneration() {
   const [busy, setBusy] = useState(false);
   const { active: branches } = useBranches(); // each session can be held at one branch
   const branchName = (id) => branches.find((b) => String(b.BranchId) === id)?.BranchName;
+  const [doctors, setDoctors] = useState([]);
+  useEffect(() => { api.get('/employees', { params: { type: 'Doctor' } }).then((r) => setDoctors(r.data)).catch((e) => toast(errMsg(e), 'error')); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  const doctorOf = (id) => doctors.find((x) => String(x.EmployeeId) === id);
   // Day open in the editor beside the week. With nothing saved yet it starts on Monday.
   const [editDay, setEditDay] = useState(null);
   const loadSchedule = () => api.get('/token-schedule').then((r) => { setSaved(r.data); setF(toForm(r.data)); setEditDay(r.data?.days?.length ? null : 'Mon'); });
   useEffect(() => { loadSchedule(); }, []);
 
   const set = (d, k, patch) => setF({ ...f, [d]: { ...f[d], [k]: { ...f[d][k], ...patch } } });
+  // Time slot i of a session: 0 = the first doctor's, 1.. = the others'.
+  const setSlot = (d, k, i, patch) => set(d, k, i ? { more: f[d][k].more.map((x, j) => (j === i - 1 ? { ...x, ...patch } : x)) } : patch);
+  // A new doctor starts with the first one's branch and timing (they may sit at the same time).
+  const addDoctor = (d, k) => {
+    const { on, more, ...first } = f[d][k];
+    const used = [first, ...more].map((x) => x.DoctorId);
+    const next = doctors.find((x) => worksAt(x, first.BranchId) && !used.includes(String(x.EmployeeId)));
+    set(d, k, { more: [...more, { ...first, DoctorId: next ? String(next.EmployeeId) : '' }] });
+  };
+  const removeDoctor = (d, k, i) => {
+    const { more } = f[d][k];
+    set(d, k, i ? { more: more.filter((_, j) => j !== i - 1) } : { ...more[0], more: more.slice(1) });
+  };
   // Copy one session of a day (e.g. Monday Morning) to every other day where that session is open.
   const othersOpen = (d, k) => DAYS.filter((x) => x !== d && f[x][k].on).length;
   const copySession = (d, k) => {
@@ -108,10 +148,8 @@ export default function TokenGeneration() {
   const save = async () => {
     setBusy(true);
     try {
-      const days = DAYS.flatMap((d) => ROWS.filter((row) => f[d][row.key].on).map((row) => {
-        const { on, ...r } = f[d][row.key];
-        return { DayName: d, VisitType: row.vt, Session: row.session, ...r, TokenMinutes: Number(r.TokenMinutes) };
-      }));
+      const days = DAYS.flatMap((d) => ROWS.flatMap((row) => slotsIn(f[d][row.key]).map(({ on, more, ...r }) => (
+        { DayName: d, VisitType: row.vt, Session: row.session, ...r, TokenMinutes: Number(r.TokenMinutes) }))));
       await api.post('/token-schedule', { days });
       toast('Token schedule saved');
       loadSchedule();
@@ -120,44 +158,68 @@ export default function TokenGeneration() {
 
   // Every problem in the form, in day order, e.g. "Mon Clinic Morning: the break must be between From and To".
   const errors = DAYS.flatMap((d) => {
-    const out = ROWS.filter((row) => f[d][row.key].on).map((row) => {
-      const e = rowError(f[d][row.key]);
-      return e && `${d} ${[row.vt, row.session].filter(Boolean).join(' ')}: ${e}`;
-    }).filter(Boolean);
-    const mo = f[d]['Clinic|Morning']; const ev = f[d]['Clinic|Evening'];
-    if (mo.on && ev.on && toMin(ev.FromTime) < toMin(mo.ToTime)) out.push(`${d} Clinic: Evening must start after Morning ends`);
+    const out = ROWS.flatMap((row) => slotsIn(f[d][row.key]).map((x, i, list) => {
+      const name = doctorOf(x.DoctorId)?.Name;
+      const clash = name && list.slice(0, i).some((y) => y.DoctorId === x.DoctorId && toMin(y.FromTime) < toMin(x.ToTime) && toMin(x.FromTime) < toMin(y.ToTime));
+      const e = rowError(x) || (list.length > 1 && !x.DoctorId && 'choose a doctor for each time slot') || (clash && 'this doctor has two time slots at the same time');
+      return e && `${d} ${row.session}${list.length > 1 && name ? ` (${name})` : ''}: ${e}`;
+    }).filter(Boolean));
+    const evening = slotsIn(f[d]['Clinic|Evening']);
+    if (slotsIn(f[d]['Clinic|Morning']).some((m) => evening.some((x) => sameDoctor(m, x) && toMin(x.FromTime) < toMin(m.ToTime)))) out.push(`${d}: Evening must start after Morning ends`);
     return out;
   });
-  const total = (key) => DAYS.reduce((n, d) => n + countTokens(f[d][key]), 0);
+  const total = (key) => DAYS.reduce((n, d) => n + countRow(f[d][key]), 0);
   const weekTotal = ROWS.reduce((n, row) => n + total(row.key), 0);
   const changed = JSON.stringify(f) !== JSON.stringify(toForm(saved));
   const hasSaved = !!saved?.days?.length;
   const dayChanged = (d) => hasSaved && JSON.stringify(f[d]) !== JSON.stringify(toForm(saved)[d]);
   const dayOpen = (d) => ROWS.some((row) => f[d][row.key].on);
 
-  const dayTokens = (d) => ROWS.reduce((n, row) => n + countTokens(f[d][row.key]), 0);
+  const dayTokens = (d) => ROWS.reduce((n, row) => n + countRow(f[d][row.key]), 0);
   const openDays = DAYS.filter(dayOpen).length;
   const iconBtn = 'inline-flex h-7 items-center gap-1 rounded-md border px-2 text-xs font-medium transition-colors';
-  const rowCols = 'lg:grid lg:grid-cols-[150px_minmax(0,1fr)_minmax(0,1fr)_56px_150px] lg:items-center lg:gap-3';
+  const rowCols = `lg:grid lg:grid-cols-[150px_minmax(0,1fr)_minmax(0,1fr)_56px_150px] lg:items-center lg:gap-3 ${editDay ? 'xl:max-2xl:grid-cols-[122px_minmax(0,1fr)_minmax(0,1fr)_42px_142px] xl:max-2xl:gap-2' : ''}`;
 
-  // One session of a day in the week list: its timing, and below it the branch, minutes per token and break.
+  // One session of a day in the week list: a card per doctor with their time, branch, minutes, break and tokens.
+  // Beside the open editor the columns are narrow, so the badge goes and the time and branch get their own lines.
+  const slim = (cls) => (editDay ? cls : '');
+  const branchTone = (id) => toneOf(BRANCH_TONES, branches, 'BranchId', id, NO_BRANCH);
+  const doctorTone = (id) => toneOf(DOCTOR_TONES, doctors, 'EmployeeId', id, NO_DOCTOR);
   const sessionCell = (d, row) => {
     const r = f[d][row.key]; const L = ROW_LOOK[row.key]; const Icon = L.icon;
-    const place = branchName(r.BranchId);
-    const pause = r.BreakFrom && `${fClock(r.BreakFrom)} – ${fClock(r.BreakTo)}`;
     return (
       <div key={row.key} className="order-4 flex min-w-0 basis-full items-center gap-2 text-13 lg:order-none">
-        <Icon size={15} aria-label={L.label} className={`shrink-0 ${!r.on ? 'text-ink-300' : row.session === 'Morning' ? 'text-amber-500' : 'text-indigo-500'}`} />
+        <Icon size={15} aria-label={L.label} className={`shrink-0 lg:hidden ${!r.on ? 'text-ink-300' : row.session === 'Morning' ? 'text-amber-500' : 'text-indigo-500'}`} />
         {r.on ? (
-          <div className="min-w-0 leading-tight">
-            <p className="truncate font-medium tabular-nums text-ink-800">{fClock(r.FromTime)} – {fClock(r.ToTime)}</p>
-            <p title={[place, `${r.TokenMinutes} min per token`, pause && `Break ${pause}`].filter(Boolean).join(' · ')} className="flex items-center gap-1.5 whitespace-nowrap text-11 text-ink-500">
-              {place && <span className="inline-flex min-w-0 items-center gap-0.5 font-semibold text-sky-700"><MapPin size={10} className="shrink-0" /><span className="truncate">{place}</span></span>}
-              <span className="shrink-0">{r.TokenMinutes} min</span>
-              {pause && <span className="inline-flex min-w-0 items-center gap-0.5 text-amber-800"><Coffee size={10} className="shrink-0" /><span className="truncate">{pause}</span></span>}
-            </p>
-          </div>
-        ) : <span className="text-12 italic text-ink-500">Closed</span>}
+          <ul className="min-w-0 flex-1 space-y-1">
+            {slotsIn(r).map((x, i) => {
+              const doc = doctorOf(x.DoctorId); const name = doc?.Name || (r.more.length ? 'Choose a doctor' : 'Any doctor');
+              const time = `${fClock(x.FromTime)} – ${fClock(x.ToTime)}`; const place = branchName(x.BranchId); const n = countTokens(x);
+              const pause = x.BreakFrom && `${fClock(x.BreakFrom)} – ${fClock(x.BreakTo)}`;
+              const at = branchTone(x.BranchId); const who = doctorTone(x.DoctorId);
+              return (
+                <li key={i} title={[name, time, `${n} tokens`, place, `${x.TokenMinutes} min per token`, pause && `Break ${pause}`].filter(Boolean).join(' · ')}
+                  className={`flex items-center gap-2 rounded-lg border border-l-4 bg-gradient-to-r to-white px-2 py-px ${at.card}`}>
+                  <span aria-hidden="true" className={`grid h-7 w-7 shrink-0 place-items-center rounded-full bg-gradient-to-br text-10 font-bold text-white shadow-sm ${slim('xl:max-2xl:hidden')} ${who.badge}`}>
+                    {doc ? initials(name) : <Stethoscope size={13} />}
+                  </span>
+                  <div className="min-w-0 flex-1 leading-tight">
+                    <p className={`truncate font-bold ${who.name}`}>{name}</p>
+                    <p className={`flex flex-wrap items-center gap-x-2 text-11 text-ink-500 ${slim('xl:max-2xl:flex-col xl:max-2xl:items-start')}`}>
+                      <span className="whitespace-nowrap font-medium tabular-nums text-ink-700">{time}</span>
+                      {place && <span className={`inline-flex min-w-0 max-w-full items-center gap-0.5 rounded px-1.5 text-10 font-semibold leading-[14px] text-white ${at.pill}`}><MapPin size={9} className="shrink-0" /><span className="truncate">{place}</span></span>}
+                      <span className={`shrink-0 ${slim('xl:max-2xl:hidden')}`}>{x.TokenMinutes} min</span>
+                      {pause && <span className="inline-flex items-center gap-0.5 whitespace-nowrap text-amber-800"><Coffee size={10} className="shrink-0" />{pause}</span>}
+                    </p>
+                  </div>
+                  <span className="shrink-0 text-center leading-none text-ink-800">
+                    <b className="block text-15 font-extrabold tabular-nums">{n}</b><span className="text-9 font-medium">{n === 1 ? 'token' : 'tokens'}</span>
+                  </span>
+                </li>
+              );
+            })}
+          </ul>
+        ) : <span className="flex-1 rounded-lg border border-dashed border-ink-200 px-2 py-1 text-center text-12 text-ink-500">Closed</span>}
       </div>
     );
   };
@@ -185,13 +247,69 @@ export default function TokenGeneration() {
     </div>
   );
 
-  // Editor of one session: switch, minutes per token, timing and break.
+  // One doctor's time slot in the editor: branch and doctor, timing and break. i = 0 for the first doctor.
+  const editSlot = (d, row, i) => {
+    const session = f[d][row.key]; const r = i ? session.more[i - 1] : session;
+    const change = (patch) => setSlot(d, row.key, i, patch);
+    const label = `${row.session}${i ? ` ${i + 1}` : ''}`;
+    // Doctors already chosen in this session's other time slots are left out of the list.
+    const taken = [session, ...session.more].filter((_, j) => j !== i).map((x) => x.DoctorId);
+    // A doctor's Evening may only start once the same doctor's Morning that day has ended.
+    const eveMin = row.session === 'Evening'
+      ? slotsIn(f[d]['Clinic|Morning']).filter((m) => sameDoctor(m, r)).map((m) => m.ToTime).sort((x, y) => toMin(y) - toMin(x))[0] : undefined;
+    const line = 'grid grid-cols-2 items-center gap-x-2 gap-y-0.5 sm:grid-cols-[3.25rem_minmax(0,1fr)_minmax(0,1fr)]';
+    return (
+      <div key={i} role="group" aria-label={`${row.session} doctor ${i + 1}`} className={`space-y-1.5 ${i ? 'border-t border-dashed border-ink-200 pt-2' : ''}`}>
+        {session.more.length > 0 && (
+          <div className="flex items-center gap-2 text-12">
+            <b className="whitespace-nowrap font-semibold text-teal-800">Doctor {i + 1}</b>
+            <span className="whitespace-nowrap text-ink-500 max-sm:hidden">{countTokens({ ...r, on: true })} tokens</span>
+            <button type="button" onClick={() => removeDoctor(d, row.key, i)} className="inline-flex items-center gap-1 font-medium text-red-600 hover:underline"><Trash2 size={11} /> Remove</button>
+            {minutesBox(r, change)}
+          </div>
+        )}
+        {/* The doctor list holds the doctors of the picked branch (Staff Registration) */}
+        <div className={line}>
+          <span className="col-span-2 text-12 leading-tight text-ink-600 sm:col-span-1">{branches.length > 0 ? 'Branch & Doctor' : 'Doctor'}</span>
+          {branches.length > 0 && (
+            <Select aria-label={`${label} branch`} className="min-w-0" value={r.BranchId}
+              onChange={(e) => { const doc = doctorOf(r.DoctorId); change({ BranchId: e.target.value, ...(doc && !worksAt(doc, e.target.value) ? { DoctorId: '' } : {}) }); }}>
+              <option value="">Any branch</option>
+              {branches.map((b) => <option key={b.BranchId} value={b.BranchId}>{b.BranchName}</option>)}
+            </Select>
+          )}
+          <Select aria-label={`${label} doctor`} className={`min-w-0 ${branches.length > 0 ? '' : 'col-span-2'} ${session.more.length > 0 && !r.DoctorId ? '!border-red-400' : ''}`} value={r.DoctorId} onChange={(e) => change({ DoctorId: e.target.value })}>
+            <option value="">{session.more.length > 0 ? 'Choose doctor' : 'Any doctor'}</option>
+            {doctors.filter((x) => worksAt(x, r.BranchId) && (String(x.EmployeeId) === r.DoctorId || !taken.includes(String(x.EmployeeId)))).map((x) => <option key={x.EmployeeId} value={x.EmployeeId}>{x.Name}</option>)}
+          </Select>
+        </div>
+        <div className={line}>
+          <span className="col-span-2 text-12 text-ink-600 sm:col-span-1">Timing</span>
+          <TimeInput12 invalid={toMin(r.FromTime) >= toMin(r.ToTime) || (eveMin && toMin(r.FromTime) < toMin(eveMin))} min={eveMin} max={eveMin && '23:50'} value={r.FromTime}
+            onChange={(v) => change({ FromTime: v, ...(eveMin && toMin(r.ToTime) <= toMin(v) ? { ToTime: addMin(v, 5) } : {}) })} />
+          <TimeInput12 invalid={toMin(r.FromTime) >= toMin(r.ToTime)} min={eveMin && addMin(r.FromTime, 5)} max={eveMin && '23:55'} value={r.ToTime}
+            onChange={(v) => change({ ToTime: v })} />
+        </div>
+        <div className={line}>
+          <span className="col-span-2 text-12 text-ink-600 sm:col-span-1">Break</span>
+          <TimeInput12 optional invalid={breakBad(r)} min={r.FromTime} max={addMin(r.ToTime, -5)} value={r.BreakFrom}
+            onChange={(v) => change({ BreakFrom: v, ...(r.BreakTo && toMin(r.BreakTo) <= toMin(v) ? { BreakTo: addMin(v, 5) } : {}) })} />
+          <TimeInput12 optional invalid={breakBad(r)} min={addMin(r.BreakFrom || r.FromTime, 5)} max={r.ToTime} value={r.BreakTo}
+            onChange={(v) => change({ BreakTo: v })} />
+        </div>
+      </div>
+    );
+  };
+  const minutesBox = (r, change) => (
+    <label className="ml-auto flex items-center gap-1.5 whitespace-nowrap text-12 text-ink-600">
+      <input type="number" min="5" max="240" step="5" title="Minutes per token" value={r.TokenMinutes}
+        onChange={(e) => change({ TokenMinutes: e.target.value })} className="input !w-14 !px-1.5 text-center" /> min / token
+    </label>
+  );
+
+  // Editor of one session: switch, minutes per token, and the time slot of each doctor.
   const editSession = (d, row) => {
     const r = f[d][row.key]; const L = ROW_LOOK[row.key]; const Icon = L.icon;
-    // Clinic Evening may only start once that day's Morning (if open) has ended.
-    const morning = f[d]['Clinic|Morning'];
-    const eveMin = row.key === 'Clinic|Evening' && morning.on ? morning.ToTime : undefined;
-    const line = 'grid grid-cols-2 items-center gap-x-2 gap-y-0.5 sm:grid-cols-[3.25rem_minmax(0,1fr)_minmax(0,1fr)]';
     return (
       <div key={row.key} className="space-y-1.5 rounded-lg border border-ink-100 bg-white p-2.5">
         <div className="flex flex-wrap items-center gap-2">
@@ -206,74 +324,74 @@ export default function TokenGeneration() {
               <Copy size={11} /> All open days
             </button>
           )}
-          {r.on ? (
-            <label className="ml-auto flex items-center gap-1.5 text-12 text-ink-600">
-              <input type="number" min="5" max="240" step="5" title="Minutes per token" value={r.TokenMinutes}
-                onChange={(e) => set(d, row.key, { TokenMinutes: e.target.value })} className="input !w-14 !px-1.5 text-center" /> min / token
-            </label>
-          ) : <span className="ml-auto text-12 italic text-ink-500">Closed</span>}
+          {r.on ? !r.more.length && minutesBox(r, (patch) => set(d, row.key, patch)) : <span className="ml-auto text-12 italic text-ink-500">Closed</span>}
         </div>
-        {r.on && (
-          <>
-            {branches.length > 0 && (
-              <label className={line}>
-                <span className="col-span-2 text-12 text-ink-600 sm:col-span-1">Branch</span>
-                <Select aria-label={`${L.label} branch`} className="col-span-2 min-w-0" value={r.BranchId} onChange={(e) => set(d, row.key, { BranchId: e.target.value })}>
-                  <option value="">Any branch</option>
-                  {branches.map((b) => <option key={b.BranchId} value={b.BranchId}>{b.BranchName}</option>)}
-                </Select>
-              </label>
-            )}
-            <div className={line}>
-              <span className="col-span-2 text-12 text-ink-600 sm:col-span-1">Timing</span>
-              <TimeInput12 invalid={toMin(r.FromTime) >= toMin(r.ToTime) || (eveMin && toMin(r.FromTime) < toMin(eveMin))} min={eveMin} max={eveMin && '23:50'} value={r.FromTime}
-                onChange={(v) => set(d, row.key, { FromTime: v, ...(eveMin && toMin(r.ToTime) <= toMin(v) ? { ToTime: addMin(v, 5) } : {}) })} />
-              <TimeInput12 invalid={toMin(r.FromTime) >= toMin(r.ToTime)} min={eveMin && addMin(r.FromTime, 5)} max={eveMin && '23:55'} value={r.ToTime}
-                onChange={(v) => set(d, row.key, { ToTime: v })} />
-            </div>
-            <div className={line}>
-              <span className="col-span-2 text-12 text-ink-600 sm:col-span-1">Break</span>
-              <TimeInput12 optional invalid={breakBad(r)} min={r.FromTime} max={addMin(r.ToTime, -5)} value={r.BreakFrom}
-                onChange={(v) => set(d, row.key, { BreakFrom: v, ...(r.BreakTo && toMin(r.BreakTo) <= toMin(v) ? { BreakTo: addMin(v, 5) } : {}) })} />
-              <TimeInput12 optional invalid={breakBad(r)} min={addMin(r.BreakFrom || r.FromTime, 5)} max={r.ToTime} value={r.BreakTo}
-                onChange={(v) => set(d, row.key, { BreakTo: v })} />
-            </div>
-          </>
+        {r.on && [r, ...r.more].map((_, i) => editSlot(d, row, i))}
+        {/* Offered while a doctor is left to add */}
+        {r.on && doctors.length > r.more.length + 1 && (
+          <button type="button" onClick={() => addDoctor(d, row.key)} title="Another doctor in this session, at the same or a different time"
+            className="flex w-full items-center justify-center gap-1 rounded-md border border-dashed border-teal-300 py-0.5 text-12 font-semibold text-teal-700 hover:bg-teal-50"><Plus size={13} /> Add doctor</button>
         )}
       </div>
     );
   };
 
-  const stats = [['Open days', `${openDays} of 7`], ['Morning', total('Clinic|Morning')], ['Evening', total('Clinic|Evening')]];
+  // Colour key: the week's tokens of each branch and doctor in the schedule.
+  const weekSlots = DAYS.flatMap((d) => ROWS.flatMap((row) => slotsIn(f[d][row.key])));
+  const weekOf = (key, id) => weekSlots.filter((x) => x[key] === String(id)).reduce((n, x) => n + countTokens(x), 0);
+  const keyList = [
+    ...branches.map((b) => ({ id: `b${b.BranchId}`, name: b.BranchName, n: weekOf('BranchId', b.BranchId), icon: <span className={`grid h-4 w-4 place-items-center rounded text-white ${branchTone(b.BranchId).pill}`}><MapPin size={10} /></span> })),
+    ...doctors.map((x) => ({ id: `d${x.EmployeeId}`, name: x.Name, n: weekOf('DoctorId', x.EmployeeId), icon: <span className={`grid h-4 w-4 place-items-center rounded-full bg-gradient-to-br text-9 font-bold text-white ${doctorTone(x.EmployeeId).badge}`}>{initials(x.Name).slice(0, 1)}</span> })),
+  ].filter((x) => x.n > 0);
+
+  // On computers the Morning and Evening totals are in the heading row of the list.
+  const stats = [
+    ['Open days', `${openDays} of 7`, CalendarDays, 'bg-teal-50 text-teal-700'],
+    ['Morning', total('Clinic|Morning'), Sun, 'bg-amber-50 text-amber-600'],
+    ['Evening', total('Clinic|Evening'), Sunset, 'bg-indigo-50 text-indigo-600'],
+  ];
 
   return (
     <div className="w-full">
-      <PageHeader title="Token Generation" subtitle="Set each day's Morning and Evening timing and branch. Patients are booked in Appointment › Booking." />
+      <PageHeader title="Token Generation" subtitle="Set each day's Morning and Evening timing, branch and doctor. Patients are booked in Appointment › Booking." />
 
       <div className="card !pt-3 !pb-0">
-        <div className="mb-2 flex flex-wrap items-center gap-x-5 gap-y-1">
-          <h2 className="section-title mr-auto">Day-wise Token Schedule</h2>
-          {stats.map(([label, v]) => <span key={label} className="text-12 text-ink-500">{label} <b className="ml-0.5 text-sm tabular-nums text-ink-900">{v}</b></span>)}
+        <div className="mb-2 flex flex-wrap items-center gap-x-4 gap-y-1">
+          <h2 className="section-title">Day-wise Token Schedule</h2>
+          <ul aria-label="Tokens per week by branch and doctor" className="mr-auto flex min-w-0 flex-wrap items-center gap-1.5">
+            {keyList.map((x) => (
+              <li key={x.id} title={`${x.name}: ${x.n} tokens a week`} className="inline-flex items-center gap-1 rounded-full border border-ink-200 bg-white py-0.5 pl-1 pr-2 text-11 text-ink-700">{x.icon}{x.name} <b className="tabular-nums text-ink-900">{x.n}</b></li>
+            ))}
+          </ul>
+          {stats.map(([label, v, Icon, tone]) => (
+            <span key={label} className={`inline-flex items-center gap-1.5 text-12 text-ink-600 ${label === 'Open days' ? '' : 'lg:hidden'}`}>
+              <span className={`grid h-6 w-6 place-items-center rounded-md ${tone}`}><Icon size={13} /></span>{label} <b className="text-sm tabular-nums text-ink-900">{v}</b>
+            </span>
+          ))}
         </div>
 
         <div className={`grid gap-4 ${editDay ? 'xl:grid-cols-[minmax(0,1fr)_25rem]' : ''}`}>
           {/* The week, one line per day */}
-          <div className="self-start rounded-xl border border-ink-200">
-            <div className={`hidden rounded-t-xl border-b border-ink-200 bg-ink-50 px-3 py-1 text-11 font-semibold text-ink-600 ${rowCols}`}>
-              <span>Day</span><span>Morning</span><span>Evening</span><span className="text-right">Tokens</span><span />
+          <div className="self-start rounded-xl border border-ink-200 shadow-sm">
+            <div className={`hidden rounded-t-[11px] bg-gradient-to-r from-brand-800 to-teal-700 px-3 py-1 text-12 font-semibold text-white ${rowCols}`}>
+              <span>Day</span>
+              <span className="flex items-center gap-1.5"><Sun size={14} className="text-amber-300" /> Morning <span className="rounded-full bg-white/20 px-2 text-11 tabular-nums">{total('Clinic|Morning')} tokens</span></span>
+              <span className="flex items-center gap-1.5"><Sunset size={14} className="text-indigo-200" /> Evening <span className="rounded-full bg-white/20 px-2 text-11 tabular-nums">{total('Clinic|Evening')} tokens</span></span>
+              <span className="text-center">Total</span><span />
             </div>
             {DAYS.map((d, i) => {
               const open = dayOpen(d); const on = editDay === d; const bad = errors.some((e) => e.startsWith(`${d} `));
               return (
-                <div key={d} className={`flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-ink-100 px-3 py-1 last:rounded-b-xl last:border-0 ${rowCols} ${on ? 'bg-brand-50' : 'hover:bg-ink-50/60'}`}>
+                <div key={d} className={`flex flex-wrap items-center gap-x-3 gap-y-1 relative border-b border-ink-100 px-3 py-0.5 transition-colors last:rounded-b-xl last:border-0 max-lg:py-2 ${rowCols} ${on ? 'bg-brand-50' : d === TODAY ? 'bg-sky-50/60' : 'hover:bg-ink-50/60'}`}>
+                  <span aria-hidden="true" className={`absolute inset-y-0 left-0 w-1 ${open ? DAY_TONE[d].solid : 'bg-ink-200'} ${i === DAYS.length - 1 ? 'rounded-bl-xl' : ''}`} />
                   <span className="order-1 mr-auto flex items-center gap-1.5 text-13 font-semibold text-ink-800 lg:order-none lg:mr-0">
-                    {FULL_DAY[d]}
-                    {d === TODAY && <span className="rounded-full bg-sky-100 px-1.5 text-10 font-semibold text-sky-800">Today</span>}
+                    <span aria-hidden="true" className={`grid h-7 w-9 shrink-0 place-items-center rounded-lg text-10 max-sm:hidden font-bold uppercase tracking-wide ${slim('xl:max-2xl:hidden')} ${open ? `${DAY_TONE[d].solid} text-white shadow-sm` : 'bg-ink-100 text-ink-500'}`}>{d}</span>
+                    <span className="leading-tight">{FULL_DAY[d]}{d === TODAY && <span className="block text-10 font-semibold text-sky-700">Today</span>}</span>
                     {bad ? <AlertCircle size={14} className="text-red-600" aria-label="Timing needs a correction" />
                       : dayChanged(d) && <span title="Unsaved changes" className="h-2 w-2 rounded-full bg-amber-500" />}
                   </span>
                   {ROWS.map((row) => sessionCell(d, row))}
-                  <span className={`order-2 text-right text-sm font-bold tabular-nums lg:order-none ${open ? 'text-brand-700' : 'text-ink-300'}`}>{dayTokens(d)}</span>
+                  <span title={`${dayTokens(d)} tokens on ${FULL_DAY[d]}`} className={`order-2 justify-self-center rounded-lg px-2 py-0.5 text-center text-sm font-extrabold tabular-nums lg:order-none ${open ? DAY_TONE[d].soft : 'bg-ink-100 text-ink-500'}`}>{dayTokens(d)}</span>
                   <div className="relative order-3 flex items-center gap-1 lg:order-none" data-copy-picker>
                     <button type="button" onClick={() => setEditDay(on ? null : d)} title={on ? 'Close the editor' : `Edit ${FULL_DAY[d]}'s timing`}
                       className={`${iconBtn} w-[4.25rem] justify-center ${on ? 'border-brand-600 bg-brand-600 text-white' : 'border-ink-200 bg-white text-ink-700 hover:border-ink-300 hover:bg-ink-50'}`}>
@@ -298,13 +416,13 @@ export default function TokenGeneration() {
                 <h3 className="text-sm font-bold text-ink-900">{FULL_DAY[editDay]}</h3>
                 <span className="text-12 text-ink-600"><b className="tabular-nums text-ink-900">{dayTokens(editDay)}</b> tokens</span>
               </div>
-              {ROWS.map((row) => editSession(editDay, row))}
+              <div className="grid items-start gap-2 lg:max-xl:grid-cols-2">{ROWS.map((row) => editSession(editDay, row))}</div>
             </section>
           )}
         </div>
 
         {/* Save bar stays in view at the bottom of the screen */}
-        <div className="sticky bottom-0 z-20 -mx-4 mt-3 flex flex-wrap items-center justify-end gap-2 rounded-b-xl border-t border-ink-100 bg-white/95 px-4 py-2 backdrop-blur sm:-mx-6 sm:px-6">
+        <div className="sticky -bottom-20 z-20 max-lg:!pr-20 lg:-bottom-4 -mx-4 mt-3 flex flex-wrap items-center justify-end gap-2 rounded-b-xl border-t border-ink-100 bg-white/95 px-4 py-2 backdrop-blur sm:-mx-6 sm:px-6">
           {errors.length > 0 ? <span title={errors.join('\n')} className="mr-auto inline-flex items-center gap-1.5 text-xs font-medium text-red-700"><AlertCircle size={13} /> {errors[0]}{errors.length > 1 ? ` (and ${errors.length - 1} more)` : ''}</span>
             : !hasSaved ? <span className="mr-auto inline-flex items-center gap-1.5 text-xs text-amber-700"><CalendarOff size={13} /> Not saved yet: save the schedule to start booking.</span>
               : changed && <span className="mr-auto text-xs font-medium text-amber-700">You have unsaved changes</span>}

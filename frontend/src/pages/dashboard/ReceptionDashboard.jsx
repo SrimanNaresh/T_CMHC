@@ -7,6 +7,7 @@ import { WhatsAppIcon } from '../../lib/whatsapp';
 import { waResult } from '../../components/ConfirmForm';
 import VitalsModal from '../../components/VitalsModal';
 import { Badge, Button, Spinner, useToast } from '../../components/ui';
+import { bookedNo } from '../../lib/sessions';
 import { Banner, BookingDetails, Empty, PatientRow, QuickActions, STAGES, StageChip, StatTiles, TabBar, useClinicDay, useSee } from '../../components/dashboard';
 
 // The screens the front desk uses most, on top of Quick Actions.
@@ -93,7 +94,7 @@ export default function ReceptionDashboard({ viewSwitch }) {
                           {queue.map((r) => (
                             <PatientRow key={r.BookingId} r={r} no={r.VisitTokenNo} noTitle="Token No"
                               when={r.stage === 0 ? `Booked for ${fTime(r.ConfirmTime)}` : `${r.BookingType || 'Walk-in'} · ${fTime(r.CheckInTime || r.ConfirmTime)}`}
-                              extra={[r.TokenNo && `B-Token ${r.TokenNo}`, r.DoctorName].filter(Boolean).join(' · ')} badge={next(r)} />
+                              extra={[r.TokenNo && `B-Token ${bookedNo(r)}`, r.DoctorName].filter(Boolean).join(' · ')} badge={next(r)} />
                           ))}
                         </ul>
                       ))}

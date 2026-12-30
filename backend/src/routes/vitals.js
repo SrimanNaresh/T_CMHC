@@ -1,6 +1,7 @@
 // Vital signs: one record for each visit (Booking), taken after the patient has arrived.
 import { Router } from 'express';
 import { query, h, bad } from '../db/query.js';
+import { docOf, MINE } from '../middleware/scope.js';
 import { ensureCheckIn } from './clinicFlow.js';
 
 const router = Router();
@@ -81,8 +82,8 @@ router.get('/vitals', h(async (req, res) => {
   await ensureVitalSchema();
   const date = /^\d{4}-\d{2}-\d{2}$/.test(String(req.query.date || '')) ? String(req.query.date) : null;
   res.json(await query(`${SELECT}
-    WHERE CAST(b.ConfirmTime AS DATE) = ISNULL(CAST(@d AS DATE), CAST(GETDATE() AS DATE)) AND ${ARRIVED}
-    ORDER BY ISNULL(b.CheckInTime, b.ConfirmTime), b.BookingId`, { d: date }));
+    WHERE CAST(b.ConfirmTime AS DATE) = ISNULL(CAST(@d AS DATE), CAST(GETDATE() AS DATE)) AND ${ARRIVED} AND ${MINE('b')}
+    ORDER BY ISNULL(b.CheckInTime, b.ConfirmTime), b.BookingId`, { d: date, doc: docOf(req) }));
 }));
 
 router.get('/bookings/:id/vitals', h(async (req, res) => {

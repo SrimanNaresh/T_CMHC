@@ -297,7 +297,7 @@ export async function sendTemplateToPatient(patientId, templateId, bookingId) {
     const when = wallParts(bk?.ConfirmTime || new Date(Date.now() + 330 * 60000)); // no booking: now, in IST
     const text = fillTemplate(t.Body, {
       name: p?.Name, clinic: c?.ClinicName, date: fmtDate(when), time: fmtTime(when),
-      token: String(bk?.VisitTokenNo ?? bk?.TokenNo ?? ''), doctor: bk?.DoctorName || '',
+      token: String(bk?.VisitTokenNo ?? bk?.DoctorTokenNo ?? bk?.TokenNo ?? ''), doctor: bk?.DoctorName || '',
       ...await messagePlace(patientId, bk?.BranchId),
     });
     await wa.send(slot, number, text, []);

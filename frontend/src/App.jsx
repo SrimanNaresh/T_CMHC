@@ -18,6 +18,7 @@ import VitalSigns from './pages/booking/VitalSigns';
 import FollowUp from './pages/booking/FollowUp';
 import TokenGeneration from './pages/booking/TokenGeneration';
 import Booking from './pages/booking/Booking';
+import SwapAppointment from './pages/booking/SwapAppointment';
 import ExamineQueue from './pages/examine/ExamineQueue';
 import PatientHistory from './pages/examine/PatientHistory';
 import PatientBill from './pages/billing/PatientBill';
@@ -45,6 +46,7 @@ const ROUTES = [
   ['registration/employee', 'employee', EmployeeRegistration],
   ['booking/tokens', 'tokenGeneration', TokenGeneration],
   ['booking/book', 'booking', Booking],
+  ['booking/swap', 'swapAppointment', SwapAppointment],
   ['booking/confirm', 'confirmPatient', ConfirmPatient],
   ['booking/list', 'confirmList', ConfirmList],
   ['booking/vitals', 'vitals', VitalSigns],

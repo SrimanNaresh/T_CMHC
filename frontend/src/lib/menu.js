@@ -1,6 +1,6 @@
 import {
   Building2, CalendarClock, Users, ShieldCheck, UserPlus, List, Briefcase, CheckCircle2,
-  Repeat, LayoutDashboard, Settings, CalendarCheck, Ticket, CalendarPlus, HeartPulse, Stethoscope, ClipboardPen, History, Receipt, Truck,
+  ArrowLeftRight, Repeat, LayoutDashboard, Settings, CalendarCheck, Ticket, CalendarPlus, HeartPulse, Stethoscope, ClipboardPen, History, Receipt, Truck,
 } from 'lucide-react';
 
 // Every screen that can be granted in Menu Access. `key` is what gets stored in MenuAccess.ScreenKey.
@@ -14,6 +14,7 @@ export const MENU = [
   { group: 'Appointment', icon: CalendarCheck, tone: 'sky', items: [
     { key: 'tokenGeneration', label: 'Token Generation', path: '/booking/tokens', icon: Ticket },
     { key: 'booking', label: 'Booking', path: '/booking/book', icon: CalendarPlus },
+    { key: 'swapAppointment', label: 'Swap Appointment', path: '/booking/swap', icon: ArrowLeftRight },
     { key: 'confirmPatient', label: 'Patient Check-in', path: '/booking/confirm', icon: CheckCircle2 },
     // Hidden on request: { key: 'confirmList', label: 'Check-in Register', path: '/booking/list', icon: ClipboardList },
     { key: 'vitals', label: 'Vital Signs', path: '/booking/vitals', icon: HeartPulse },

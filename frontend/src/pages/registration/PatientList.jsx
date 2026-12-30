@@ -6,7 +6,7 @@ import { useAuth } from '../../lib/auth';
 import { canSee } from '../../lib/menu';
 import { fDate } from '../../lib/fmt';
 import { useBulkEdit } from '../../lib/bulkEdit';
-import { Button, Field, Input, PageHeader, Table, useToast } from '../../components/ui';
+import { Button, Field, Input, PageHeader, Table, useToast, PhoneRow } from '../../components/ui';
 import PatientFiles from '../../components/PatientFiles';
 
 export default function PatientList() {
@@ -54,6 +54,15 @@ export default function PatientList() {
     return () => clearTimeout(t);
   }, [q]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  const actions = (r) => (
+          <div className="flex justify-end gap-1">
+            <span className="relative">
+              <Button size="sm" variant="ghost" icon={Paperclip} title={r.FileCount ? `Files (${r.FileCount})` : 'Files'} onClick={() => setFilesFor(r)} />
+              {r.FileCount > 0 && <span className="pointer-events-none absolute -right-0.5 -top-0.5 grid h-4 min-w-4 place-items-center rounded-full bg-teal-600 px-1 text-9 font-bold leading-none text-white">{r.FileCount}</span>}
+            </span>
+            {canSee(screens, 'patientHistory') && <Button size="sm" variant="ghost" icon={History} title="History" onClick={() => nav(`/doctor/history?patientId=${r.PatientId}`)} />}
+            {canSee(screens, 'patientRegistration') && <Button size="sm" variant="ghost" icon={Pencil} title="Edit" onClick={() => nav(`/registration/patient?id=${r.PatientId}`)} />}
+          </div>);
   return (
     <div className="fit">
       <PageHeader title="Patient Directory" subtitle={`${rows.length} patient${rows.length === 1 ? '' : 's'}`}
@@ -81,7 +90,9 @@ export default function PatientList() {
           <Field label="Created From"><Input type="date" value={q.from} onChange={(e) => setQ({ ...q, from: e.target.value })} /></Field>
           <Field label="Created To"><Input type="date" value={q.to} onChange={(e) => setQ({ ...q, to: e.target.value })} /></Field>
           <Button type="submit" icon={Search}>Search</Button>
-        </form>} columns={[
+        </form>} phone={editing ? undefined : (r) => (
+          <PhoneRow title={r.Name} actions={actions(r)} lines={[[r.PatientCode, r.MobileNo], [r.Age && `${r.Age} yrs`, r.BranchName, fDate(r.CreatedAt)]]} />
+        )} columns={[
         ...(editing ? [{
           label: 'Select', className: 'w-10',
           head: <input type="checkbox" aria-label="Tick all patients" title="Tick all" className="block h-4 w-4 cursor-pointer accent-brand-600" disabled={!rows.length}
@@ -97,15 +108,7 @@ export default function PatientList() {
         { label: 'Referral', render: cell('Referral'), sort: (r) => r.Referral },
         { label: 'Create Date', sort: (r) => r.CreatedAt, render: (r) => fDate(r.CreatedAt) },
         // Hidden while editing, so a click there cannot lose the changes.
-        ...(editing ? [] : [{ label: '', className: 'text-right whitespace-nowrap', render: (r) => (
-          <div className="flex justify-end gap-1">
-            <span className="relative">
-              <Button size="sm" variant="ghost" icon={Paperclip} title={r.FileCount ? `Files (${r.FileCount})` : 'Files'} onClick={() => setFilesFor(r)} />
-              {r.FileCount > 0 && <span className="pointer-events-none absolute -right-0.5 -top-0.5 grid h-4 min-w-4 place-items-center rounded-full bg-teal-600 px-1 text-9 font-bold leading-none text-white">{r.FileCount}</span>}
-            </span>
-            {canSee(screens, 'patientHistory') && <Button size="sm" variant="ghost" icon={History} title="History" onClick={() => nav(`/doctor/history?patientId=${r.PatientId}`)} />}
-            {canSee(screens, 'patientRegistration') && <Button size="sm" variant="ghost" icon={Pencil} title="Edit" onClick={() => nav(`/registration/patient?id=${r.PatientId}`)} />}
-          </div>) }]),
+        ...(editing ? [] : [{ label: '', className: 'text-right whitespace-nowrap', render: actions }]),
       ]} />
       <PatientFiles patient={filesFor} onClose={() => setFilesFor(null)} canEdit={canEdit}
         onCount={(id, n) => setFound((l) => l.map((x) => (x.PatientId === id ? { ...x, FileCount: n } : x)))} />

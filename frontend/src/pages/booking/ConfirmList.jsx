@@ -6,6 +6,7 @@ import { useAuth } from '../../lib/auth';
 import { canSee } from '../../lib/menu';
 import { fDate, fTime, today } from '../../lib/fmt';
 import VitalsModal from '../../components/VitalsModal';
+import { bookedNo } from '../../lib/sessions';
 import { Badge, Button, Card, Field, Input, PageHeader, Select, STATUS_COLOR, Table, useToast } from '../../components/ui';
 
 export default function ConfirmList() {
@@ -46,7 +47,7 @@ export default function ConfirmList() {
       <Table keyField="BookingId" rows={rows} loading={loading} columns={[
         { label: '#', render: (r, i) => i + 1 },
         { label: 'Token No', render: (r) => (r.VisitTokenNo ? <span className="grid h-7 w-7 place-items-center rounded-full bg-brand-100 text-xs font-semibold text-brand-700">{r.VisitTokenNo}</span> : '—') },
-        { label: 'B-Token', render: (r) => r.TokenNo || '—' },
+        { label: 'B-Token', render: (r) => bookedNo(r) || '—' },
         { label: 'Patient Name', render: (r) => <div><div className="font-medium">{r.PatientName}</div><div className="font-mono text-xs text-ink-400">{r.PatientCode}</div></div> },
         { label: 'Mobile No', key: 'MobileNo' },
         { label: 'Confirm Time', render: (r) => <div><div>{fTime(r.ConfirmTime)}</div><div className="text-xs text-ink-400">{fDate(r.ConfirmTime)}</div></div> },

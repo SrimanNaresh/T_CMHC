@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { CheckCircle2 } from 'lucide-react';
 import api, { errMsg } from '../lib/api';
+import { useAuth } from '../lib/auth';
 import { fClock, nowLocal } from '../lib/fmt';
 import { Button, Field, Input, Select, Textarea, useToast } from './ui';
 import { useWhatsAppOption, waResult } from './WhatsAppOption';
@@ -12,6 +13,7 @@ const DAY = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 // Shared by Confirm Patient and Follow-up: pick doctor / type / time and create the confirmation.
 export default function ConfirmForm({ patient, defaultType = 'Walk-in', defaultTime, onDone }) {
   const toast = useToast();
+  const { user } = useAuth();
   const [doctors, setDoctors] = useState([]);
   const [f, setF] = useState({ DoctorId: '', BookingType: defaultType, ConfirmTime: defaultTime || nowLocal(), Notes: '' });
   const [busy, setBusy] = useState(false);
@@ -45,7 +47,7 @@ export default function ConfirmForm({ patient, defaultType = 'Walk-in', defaultT
       </Field>
       <Field label="Confirm Time"><Input type="datetime-local" value={f.ConfirmTime} onChange={(e) => setF({ ...f, ConfirmTime: e.target.value })} /></Field>
       <Field label="Doctor">
-        <Select value={f.DoctorId} onChange={(e) => setF({ ...f, DoctorId: e.target.value })}>
+        {user?.role === 'Doctor' ? <Input readOnly value={user.fullName || user.userName} /> : <Select value={f.DoctorId} onChange={(e) => setF({ ...f, DoctorId: e.target.value })}>
           <option value="">— Any doctor —</option>
           {doctors.map((d) => {
             const works = !d.WorkDays || d.WorkDays.split(',').includes(day);
@@ -55,7 +57,7 @@ export default function ConfirmForm({ patient, defaultType = 'Walk-in', defaultT
               </option>
             );
           })}
-        </Select>
+        </Select>}
       </Field>
       <Field label="Notes" className="sm:col-span-3"><Textarea rows={2} value={f.Notes} onChange={(e) => setF({ ...f, Notes: e.target.value })} placeholder="Complaint / reason for visit (optional)" /></Field>
       <div className="flex flex-wrap items-center justify-end gap-3 sm:col-span-3">

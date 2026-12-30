@@ -1,6 +1,7 @@
 // Courier: parcels (medicines) sent to patients. To send -> Sent -> Delivered (or Returned).
 import { Router } from 'express';
 import { query, h, bad } from '../db/query.js';
+import { docOf, PATIENT_SEEN } from '../middleware/scope.js';
 
 const router = Router();
 
@@ -85,10 +86,10 @@ const one = async (id) => (await query(`${SELECT} WHERE c.CourierId=@id AND c.Is
 router.get('/couriers', h(async (req, res) => {
   await ensureCourierSchema();
   res.json(await query(`${SELECT.replace('SELECT', 'SELECT TOP 500')}
-    WHERE c.IsActive=1 AND (@st='' OR c.Status=@st OR (@st='open' AND c.Status IN ('To send', 'Sent')))
+    WHERE c.IsActive=1 AND ${PATIENT_SEEN('c.PatientId')} AND (@st='' OR c.Status=@st OR (@st='open' AND c.Status IN ('To send', 'Sent')))
       AND (@s='' OR p.Name LIKE '%'+@s+'%' OR p.PatientCode LIKE '%'+@s+'%' OR c.ReceiverName LIKE '%'+@s+'%'
         OR c.MobileNo LIKE '%'+@s+'%' OR c.TrackingNo LIKE '%'+@s+'%' OR c.CourierNo LIKE '%'+@s+'%')
-    ORDER BY c.CourierId DESC`, { st: String(req.query.status || ''), s: String(req.query.search || '').trim() }));
+    ORDER BY c.CourierId DESC`, { st: String(req.query.status || ''), s: String(req.query.search || '').trim(), doc: docOf(req) }));
 }));
 
 router.post('/couriers', h(async (req, res) => {

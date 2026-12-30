@@ -119,20 +119,37 @@ router.delete('/patients/:id', h(async (req, res) => {
 /* ---------- Employees ---------- */
 router.get('/employees', h(async (req, res) => {
   const { type = '' } = req.query;
-  res.json(await query(`SELECT * FROM Employee WHERE IsActive=1 AND (@t='' OR EmpType=@t) ORDER BY Name`,
-    { t: String(type) }));
+  await ensureBranchSchema();
+  const rows = await query(`SELECT * FROM Employee WHERE IsActive=1 AND (@t='' OR EmpType=@t) ORDER BY Name`, { t: String(type) });
+  const links = await query('SELECT EmployeeId, BranchId FROM EmployeeBranch');
+  // BranchIds: where the person works; empty = all branches.
+  res.json(rows.map((r) => ({ ...r, BranchIds: links.filter((l) => l.EmployeeId === r.EmployeeId).map((l) => l.BranchId) })));
 }));
 
 router.post('/employees', h(async (req, res) => {
   const b = req.body || {};
   if (!b.Name?.trim()) throw bad('Name is required');
   if (!['Reception', 'Doctor'].includes(b.EmpType)) throw bad('Type must be Reception or Doctor');
+  await ensureBranchSchema();
+  // Not sent at all (a page opened before this box existed) = the branches stay as they are.
+  if (b.BranchIds !== undefined && !Array.isArray(b.BranchIds)) throw bad('Branches are not valid');
+  const ids = b.BranchIds && [...new Set(b.BranchIds.map(Number))];
   const p = { n: b.Name.trim(), m: nz(b.MobileNo), t: b.EmpType, a: nz(b.Address) };
-  if (b.EmployeeId) {
-    await query(`UPDATE Employee SET Name=@n, MobileNo=@m, EmpType=@t, Address=@a WHERE EmployeeId=@id`, { ...p, id: b.EmployeeId });
-  } else {
-    await query(`INSERT INTO Employee (Name, MobileNo, EmpType, Address) VALUES (@n,@m,@t,@a)`, p);
-  }
+  await withTransaction(async (tx) => {
+    let id = Number(b.EmployeeId) || 0;
+    const [row] = id
+      ? await query('UPDATE Employee SET Name=@n, MobileNo=@m, EmpType=@t, Address=@a OUTPUT INSERTED.EmployeeId WHERE EmployeeId=@id', { ...p, id }, tx)
+      : await query('INSERT INTO Employee (Name, MobileNo, EmpType, Address) OUTPUT INSERTED.EmployeeId VALUES (@n,@m,@t,@a)', p, tx);
+    if (!row) throw bad('Employee not found', 404);
+    if (!ids) return;
+    id = row.EmployeeId;
+    // A branch removed since may stay on the person who already has it.
+    const allowed = (await query(`SELECT BranchId FROM Branch WHERE IsActive=1
+      UNION SELECT BranchId FROM EmployeeBranch WHERE EmployeeId=@id`, { id }, tx)).map((r) => r.BranchId);
+    if (!ids.every((x) => allowed.includes(x))) throw bad('Branch not found');
+    await query('DELETE FROM EmployeeBranch WHERE EmployeeId=@id', { id }, tx);
+    for (const br of ids) await query('INSERT INTO EmployeeBranch (EmployeeId, BranchId) VALUES (@id,@br)', { id, br }, tx);
+  });
   res.json({ ok: true });
 }));
 

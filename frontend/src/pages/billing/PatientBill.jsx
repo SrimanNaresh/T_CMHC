@@ -147,7 +147,7 @@ export default function PatientBill() {
   );
   const code = { label: 'Patient ID', sort: (r) => r.PatientCode, render: (r) => <span className="font-mono text-brand-700">{r.PatientCode}</span> };
   const name = { label: 'Patient Name', sort: (r) => r.PatientName, render: (r) => <span className="font-medium">{r.PatientName}</span> };
-  const dates = q.from === q.to ? `on ${fDate(q.from)}` : 'on these dates';
+  const dates = q.from === q.to ? `on ${fDate(q.from).replace(/-/g, '\u2011')}` : 'on these dates';
 
   return (
     <>

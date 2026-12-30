@@ -3,7 +3,7 @@ import { Search, CheckCircle2, Phone, Loader2 } from 'lucide-react';
 import api, { errMsg } from '../../lib/api';
 import { fDate, today, addDays, isoDate, nowLocal } from '../../lib/fmt';
 import ConfirmForm from '../../components/ConfirmForm';
-import { Badge, Button, Card, Field, Input, Modal, PageHeader, Select, STATUS_COLOR, Table, useToast } from '../../components/ui';
+import { Badge, Button, Card, Field, Input, Modal, PageHeader, Select, STATUS_COLOR, Table, useToast, PhoneRow } from '../../components/ui';
 import { WhatsAppIcon } from '../../lib/whatsapp';
 import { useAuth } from '../../lib/auth';
 
@@ -71,6 +71,17 @@ export default function FollowUp() {
   useEffect(load, []);
   const shown = q.status ? rows.filter((r) => r.FollowUpStatus === q.status) : rows;
 
+  const actions = (r) => r.FollowUpStatus !== 'Confirmed' && (
+          <span className="inline-flex items-center justify-end gap-3">
+            {r.MobileNo && (
+              <button type="button" title="Send WhatsApp reminder" aria-label={`Send WhatsApp reminder to ${r.PatientName}`}
+                disabled={!!sendingId} onClick={(e) => { e.stopPropagation(); sendReminder(r); }}
+                className="grid h-6 w-6 place-items-center rounded-lg border border-[#25D366]/30 bg-[#25D366]/10 text-[#1DA851] transition-colors hover:bg-[#25D366] hover:text-white disabled:cursor-not-allowed disabled:opacity-60">
+                {sendingId === r.VisitFollowUpId ? <Loader2 size={14} className="animate-spin" /> : <WhatsAppIcon size={14} />}
+              </button>
+            )}
+            <Button size="sm" icon={CheckCircle2} onClick={() => setSel(r)}>Confirm</Button>
+          </span>);
   return (
     <div className="fit">
       <PageHeader title="Follow-up Schedule" subtitle="Patients whose follow-up date (set during examination) falls in the selected range" />
@@ -87,7 +98,13 @@ export default function FollowUp() {
           <Button type="button" variant="secondary" onClick={() => setQ({ ...q, from: addDays(today(), -30), to: addDays(today(), -1), status: 'Missed' })}>Missed (30 days)</Button>
         </form>
       </Card>
-      <Table keyField="VisitFollowUpId" rows={shown} loading={loading} columns={[
+      <Table keyField="VisitFollowUpId" rows={shown} loading={loading} phone={(r) => (
+        <PhoneRow title={r.PatientName} badge={<Badge color={STATUS_COLOR[r.FollowUpStatus]}>{r.FollowUpStatus}</Badge>} actions={actions(r)}
+          lines={[[r.PatientCode, r.DoctorName, r.Sessions > 1 && `${r.SessionNo} of ${r.Sessions}`], [`Last visit ${fDate(r.VisitDate)}`]]}>
+          {r.MobileNo && <a href={`tel:${r.MobileNo}`} className="inline-flex items-center gap-1 font-medium text-brand-700"><Phone size={13} />{r.MobileNo}</a>}
+          <div className="mt-1 text-ink-700"><FollowUpDateCell row={r} onSaved={load} /></div>
+        </PhoneRow>
+      )} columns={[
         { label: 'Patient ID', render: (r) => <span className="font-mono text-brand-700">{r.PatientCode}</span> },
         { label: 'Name', key: 'PatientName' },
         { label: 'Mobile No', render: (r) => r.MobileNo && <a href={`tel:${r.MobileNo}`} className="inline-flex items-center gap-1 hover:text-brand-700"><Phone size={13} />{r.MobileNo}</a> },
@@ -97,17 +114,7 @@ export default function FollowUp() {
         { label: 'Session', render: (r) => (r.Sessions > 1 ? <span className="text-ink-500">{r.SessionNo} of {r.Sessions}</span> : '—') },
         { label: 'Doctor', key: 'DoctorName' },
         { label: 'Status', render: (r) => <Badge color={STATUS_COLOR[r.FollowUpStatus]}>{r.FollowUpStatus}</Badge> },
-        { label: '', className: 'text-right', render: (r) => r.FollowUpStatus !== 'Confirmed' && (
-          <span className="inline-flex items-center justify-end gap-3">
-            {r.MobileNo && (
-              <button type="button" title="Send WhatsApp reminder" aria-label={`Send WhatsApp reminder to ${r.PatientName}`}
-                disabled={!!sendingId} onClick={(e) => { e.stopPropagation(); sendReminder(r); }}
-                className="grid h-6 w-6 place-items-center rounded-lg border border-[#25D366]/30 bg-[#25D366]/10 text-[#1DA851] transition-colors hover:bg-[#25D366] hover:text-white disabled:cursor-not-allowed disabled:opacity-60">
-                {sendingId === r.VisitFollowUpId ? <Loader2 size={14} className="animate-spin" /> : <WhatsAppIcon size={14} />}
-              </button>
-            )}
-            <Button size="sm" icon={CheckCircle2} onClick={() => setSel(r)}>Confirm</Button>
-          </span>) },
+        { label: '', className: 'text-right', render: actions },
       ]} />
       <Modal open={!!sel} title={`Confirm follow-up — ${sel?.PatientName} (${sel?.PatientCode})`} onClose={() => setSel(null)}>
         {sel && (

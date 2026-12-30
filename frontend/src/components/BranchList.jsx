@@ -1,15 +1,24 @@
 import { lazy, Suspense, useEffect, useState } from 'react';
-import { ExternalLink, LocateFixed, MapPin, Phone, Search, Plus, Pencil, Trash2, Save, X } from 'lucide-react';
+import { ChevronDown, ChevronUp, ExternalLink, LocateFixed, MapPin, Phone, Search, Plus, Pencil, Trash2, Save, X } from 'lucide-react';
 import api, { errMsg } from '../lib/api';
 import { googleMapsUrl, isLink, parsePoint, toPoint } from '../lib/mapLink';
 import FinYearSelect from './FinYearSelect';
 import { firstPatientId } from '../lib/patientNo';
-import { Button, Field, Input, Textarea, useToast } from './ui';
+import { Button, Field, Input, Select, Textarea, useToast } from './ui';
 
 const MapPicker = lazy(() => import('./MapPicker')); // the map library loads only when a branch form opens
 
 const blank = { BranchId: null, BranchName: '', ContactNo: '', Address: '', Latitude: null, Longitude: null, PatientStartNo: '', PatientPrefix: '', PatientSuffix: '', FinYear: '' };
-const sorted = (list) => [...list].sort((a, b) => a.BranchName.localeCompare(b.BranchName));
+// Same order as the server: numbered ones first, the others by name.
+const byName = (a, b) => a.BranchName.localeCompare(b.BranchName);
+const sorted = (list) => [...list].sort((a, b) => (a.SortNo ?? 1e9) - (b.SortNo ?? 1e9) || byName(a, b));
+// Which "Order by" choice the saved order is.
+const orderOf = (list) => {
+  if (list.every((b) => b.SortNo == null)) return 'name';
+  return list.every((b, i) => !i || list[i - 1].BranchId < b.BranchId) ? 'added' : 'own';
+};
+
+const ARROW = 'grid h-7 w-7 place-items-center rounded-md text-ink-500 hover:bg-brand-50 hover:text-brand-700 disabled:cursor-not-allowed disabled:text-ink-300 disabled:hover:bg-transparent';
 
 // Clinic Profile › Branches: add, edit and remove the places the doctor sees patients.
 // onCount reports how many there are (the step is ticked when there is one).
@@ -79,6 +88,29 @@ export default function BranchList({ onCount }) {
       setForm(null);
     } catch (err) { toast(errMsg(err), 'error'); } finally { setBusy(false); }
   };
+  // The order is used by every branch list in the app. `list` = the branches in their new order.
+  const [ordering, setOrdering] = useState(false);
+  const [own, setOwn] = useState(false); // "My own order" was picked, even if it looks like another one just now
+  const saveOrder = async (list, az = false) => {
+    const before = rows;
+    setRows(list.map((b, i) => ({ ...b, SortNo: az ? null : i + 1 })));
+    setOrdering(true);
+    try { await api.put('/branches/order', { ids: az ? [] : list.map((b) => b.BranchId) }); return true; } catch (err) {
+      toast(errMsg(err), 'error');
+      setRows(await api.get('/branches').then((r) => r.data.filter((b) => b.IsActive)).catch(() => before));
+      return false;
+    } finally { setOrdering(false); }
+  };
+  const orderBy = async (how) => {
+    const list = how === 'name' ? [...rows].sort(byName) : how === 'added' ? [...rows].sort((a, b) => a.BranchId - b.BranchId) : rows;
+    setOwn(how === 'own');
+    if (await saveOrder(list, how === 'name')) toast(how === 'own' ? 'Use the arrows on each branch to set your order' : 'Branch order saved');
+  };
+  const move = (i, by) => {
+    const list = [...rows];
+    [list[i], list[i + by]] = [list[i + by], list[i]];
+    setOwn(true); saveOrder(list);
+  };
   const remove = async (b) => {
     if (!window.confirm(`Remove the branch "${b.BranchName}"? Patients and bookings already saved with it keep the name.`)) return;
     try {
@@ -97,6 +129,15 @@ export default function BranchList({ onCount }) {
           <h4 className="text-sm font-bold text-ink-900">Branches</h4>
           <p className="text-12 text-ink-500">Every place the doctor sees patients. Staff pick one in Patient Registration and Booking</p>
         </div>
+        {!form && rows?.length > 1 && (
+          <label className="flex items-center gap-2 whitespace-nowrap text-12 font-medium text-ink-600">Order by
+            <Select className="!w-40" disabled={ordering} value={own ? 'own' : orderOf(rows)} onChange={(e) => orderBy(e.target.value)}>
+              <option value="name">Name (A–Z)</option>
+              <option value="added">Date added</option>
+              <option value="own">My own order</option>
+            </Select>
+          </label>
+        )}
         {!form && <Button size="sm" icon={Plus} onClick={() => open(blank)}>Add Branch</Button>}
         {form && (
           <div className="flex flex-wrap items-center gap-2">
@@ -158,9 +199,11 @@ export default function BranchList({ onCount }) {
         : rows.length === 0 ? <p className="rounded-lg border border-dashed border-ink-200 px-3 py-6 text-center text-13 text-ink-500">No branches yet. Click <b>Add Branch</b> to add each place, including the main clinic.</p>
           : (
             <ul className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-              {rows.map((b) => (
+              {rows.map((b, i) => (
                 <li key={b.BranchId} className="flex items-start gap-3 rounded-xl border border-ink-200 bg-white p-3 transition-shadow hover:shadow-sm">
-                  <span className="grid h-9 w-9 shrink-0 place-items-center rounded-lg bg-gradient-to-br from-brand-700 to-teal-600 text-white"><MapPin size={17} /></span>
+                  <span className="relative grid h-9 w-9 shrink-0 place-items-center rounded-lg bg-gradient-to-br from-brand-700 to-teal-600 text-white"><MapPin size={17} />
+                    {rows.length > 1 && <span title="Place in the list" className="absolute -bottom-1.5 -right-1.5 grid h-4 min-w-4 place-items-center rounded-full border border-ink-200 bg-white px-1 text-10 font-bold leading-none text-brand-700">{i + 1}</span>}
+                  </span>
                   <div className="min-w-0 flex-1">
                     <p className="truncate text-sm font-semibold text-ink-900" title={b.BranchName}>{b.BranchName}</p>
                     {firstPatientId(b) && <p className="truncate text-12 text-ink-500">Patient ID from <span className="font-mono font-semibold text-brand-700">{firstPatientId(b)}</span></p>}
@@ -168,9 +211,15 @@ export default function BranchList({ onCount }) {
                     {toPoint(b.Latitude, b.Longitude) && <a href={googleMapsUrl(toPoint(b.Latitude, b.Longitude))} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-12 font-medium text-brand-700 hover:underline">Google Maps <ExternalLink size={11} /></a>}
                     <p className="line-clamp-2 text-12 text-ink-500" title={b.Address || undefined}>{b.Address || (b.ContactNo ? '' : 'No address added')}</p>
                   </div>
-                  <div className="flex shrink-0 gap-1">
+                  <div className="grid shrink-0 grid-cols-2 gap-x-1">
                     <button type="button" title="Edit" aria-label={`Edit ${b.BranchName}`} onClick={() => open(b)} className="grid h-7 w-7 place-items-center rounded-md text-ink-500 hover:bg-brand-50 hover:text-brand-700"><Pencil size={14} /></button>
                     <button type="button" title="Remove" aria-label={`Remove ${b.BranchName}`} onClick={() => remove(b)} className="grid h-7 w-7 place-items-center rounded-md text-ink-400 hover:bg-red-50 hover:text-red-600"><Trash2 size={14} /></button>
+                    {rows.length > 1 && (
+                      <>
+                        <button type="button" title="Move up" aria-label={`Move ${b.BranchName} up`} disabled={!i || ordering} onClick={() => move(i, -1)} className={ARROW}><ChevronUp size={16} /></button>
+                        <button type="button" title="Move down" aria-label={`Move ${b.BranchName} down`} disabled={i === rows.length - 1 || ordering} onClick={() => move(i, 1)} className={ARROW}><ChevronDown size={16} /></button>
+                      </>
+                    )}
                   </div>
                 </li>
               ))}

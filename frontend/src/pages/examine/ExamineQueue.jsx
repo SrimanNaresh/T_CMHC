@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { Pencil, RefreshCw, Stethoscope } from 'lucide-react';
 import api, { errMsg } from '../../lib/api';
 import { fDate, fTime, today } from '../../lib/fmt';
-import { Badge, Button, Field, Input, PageHeader, Select, Table, useToast } from '../../components/ui';
+import { Badge, Button, Field, Input, PageHeader, Select, Table, useToast, PhoneRow } from '../../components/ui';
 import ExamineVisit from './ExamineVisit';
 
 // The day's patients whose vital signs are entered, in Token No order: open one to record (or correct) the visit.
@@ -35,6 +35,10 @@ export default function ExamineQueue() {
   const rows = all.filter((r) => (!show || (show === 'waiting') === (r.Status === 'Confirmed'))
     && (!term || [r.PatientName, r.PatientCode, r.MobileNo].some((v) => String(v || '').toLowerCase().includes(term))));
   const canOpen = (r) => r.Status === 'Confirmed' || r.Status === 'Examined'; // a billed visit can no longer be changed
+  const actions = (r) => canOpen(r) && (r.Status === 'Confirmed'
+            ? <Button size="sm" icon={Stethoscope} onClick={(e) => { e.stopPropagation(); setSel(r); }}>{r.HasDraft ? 'Continue' : 'Examine'}</Button>
+            : <Button size="sm" variant="secondary" icon={Pencil} onClick={(e) => { e.stopPropagation(); setSel(r); }}>Edit</Button>);
+  const status = (r) => (r.Status === 'Confirmed' && r.HasDraft ? <Badge color="blue">Draft</Badge> : <Badge color={r.Status === 'Confirmed' ? 'amber' : 'green'}>{r.Status === 'Confirmed' ? 'Waiting' : r.Status}</Badge>);
   return (
     <div className="fit">
       <PageHeader title="Examine" subtitle={`${waiting} waiting · ${all.length - waiting} examined${noVitals ? ` · ${noVitals} vital signs pending` : ''}`}
@@ -49,6 +53,10 @@ export default function ExamineQueue() {
             <Field label="Search"><Input placeholder="Name, mobile or Patient ID" value={text} onChange={(e) => setText(e.target.value)} /></Field>
           </div>
         )}
+        phone={(r) => (
+          <PhoneRow token={r.VisitTokenNo} title={r.PatientName} badge={status(r)} actions={actions(r)}
+            lines={[[r.PatientCode, r.Age, r.Gender], [r.MobileNo, r.BookingType], [`Arrived ${fTime(r.CheckInTime || r.ConfirmTime)}`, r.DoctorName]]} />
+        )}
         columns={[
           { label: 'Token No', render: (r) => (r.VisitTokenNo ? <span className="grid h-7 w-7 place-items-center rounded-full bg-brand-100 text-xs font-semibold text-brand-700">{r.VisitTokenNo}</span> : <span className="text-ink-300">—</span>) },
           { label: 'Patient Name', render: (r) => <div><div className="font-medium">{r.PatientName}</div><div className="font-mono text-xs text-ink-400">{r.PatientCode}</div></div> },
@@ -57,10 +65,8 @@ export default function ExamineQueue() {
           { label: 'Type', key: 'BookingType' },
           { label: 'Arrived', render: (r) => fTime(r.CheckInTime || r.ConfirmTime) },
           { label: 'Doctor', key: 'DoctorName' },
-          { label: 'Status', render: (r) => (r.Status === 'Confirmed' && r.HasDraft ? <Badge color="blue">Draft</Badge> : <Badge color={r.Status === 'Confirmed' ? 'amber' : 'green'}>{r.Status === 'Confirmed' ? 'Waiting' : r.Status}</Badge>) },
-          { label: '', className: 'text-right whitespace-nowrap', render: (r) => canOpen(r) && (r.Status === 'Confirmed'
-            ? <Button size="sm" icon={Stethoscope} onClick={(e) => { e.stopPropagation(); setSel(r); }}>{r.HasDraft ? 'Continue' : 'Examine'}</Button>
-            : <Button size="sm" variant="secondary" icon={Pencil} onClick={(e) => { e.stopPropagation(); setSel(r); }}>Edit</Button>) },
+          { label: 'Status', render: status },
+          { label: '', className: 'text-right whitespace-nowrap', render: actions },
         ]} />
     </div>
   );

@@ -14,6 +14,7 @@ import masterDetailsRoutes from './routes/masterDetails.js';
 import assessmentOptionRoutes from './routes/assessmentOptions.js';
 import whatsappRoutes from './routes/whatsapp.js';
 import { requireAuth } from './middleware/auth.js';
+import { loadScope, ownRecordsOnly } from './middleware/scope.js';
 import { query, h } from './db/query.js';
 
 dotenv.config();
@@ -36,7 +37,7 @@ app.get('/api/app-info', h(async (req, res) => {
   res.json(c || { ClinicName: 'Care Multispeciality', AppName: 'CMHC' });
 }));
 
-app.use('/api', requireAuth);
+app.use('/api', requireAuth, loadScope, ownRecordsOnly);
 app.use('/api', configRoutes);
 app.use('/api', branchRoutes);
 app.use('/api', registrationRoutes);

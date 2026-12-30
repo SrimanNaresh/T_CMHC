@@ -1,48 +1,19 @@
 import { useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
-import { Ticket, Search, Printer, XCircle, MapPin, CalendarX2, RefreshCw, ArrowLeftRight, UserPlus, Save } from 'lucide-react';
+import { Link, useNavigate } from 'react-router-dom';
+import { Ticket, Search, Printer, XCircle, CalendarX2, RefreshCw, ArrowLeftRight, CalendarClock, UserPlus, Save } from 'lucide-react';
 import api, { errMsg } from '../../lib/api';
 import { useAuth } from '../../lib/auth';
-import { BranchField, rememberBranch, useBranches } from '../../lib/branches';
+import { BranchField, rememberBranch, useBranches, worksAt } from '../../lib/branches';
+import { canSee } from '../../lib/menu';
+import { byDoctor, tokenName } from '../../lib/sessions';
+import { canSwap, timePassed } from '../../lib/swap';
+import { printSlip } from '../../lib/tokenSlip';
+import { useDoctorTone } from '../../lib/tones';
+import SessionBranch from '../../components/SessionBranch';
 import ReferralSelect from '../../components/ReferralSelect';
 import { useWhatsAppOption, waResult } from '../../components/WhatsAppOption';
 import { fClock, fDate, today } from '../../lib/fmt';
 import { Badge, Button, Field, Input, Modal, PageHeader, Select, STATUS_COLOR, Table, Textarea, useToast } from '../../components/ui';
-
-const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
-
-// Small token slip for the patient, printed from its own window.
-function printSlip(clinic, data, slot, bk) {
-  const w = window.open('', '_blank', 'width=380,height=520');
-  if (!w) return;
-  w.document.write(`<!DOCTYPE html><html><head><title>Token ${slot.TokenNo}</title><style>
-    body{font-family:Arial,sans-serif;margin:0;padding:16px;text-align:center;color:#111}
-    .c{font-size:16px;font-weight:bold}.s{font-size:12px;color:#555}
-    .t{font-size:64px;font-weight:bold;margin:8px 0;line-height:1}
-    table{width:100%;font-size:13px;margin-top:10px;border-top:1px dashed #999;padding-top:8px;text-align:left}
-    td:first-child{color:#555;width:40%}
-    @page{size:80mm auto;margin:4mm}
-  </style></head><body>
-    <div class="c">${esc(clinic?.ClinicName || 'Care Multispeciality')}</div>
-    ${bk.BranchName ? `<div style="font-size:14px;font-weight:bold;margin-top:2px">${esc(bk.BranchName)}</div>` : ''}
-    ${bk.BranchAddress ? `<div class="s">${esc(bk.BranchAddress)}</div>` : ''}
-    ${bk.BranchContactNo || clinic?.ContactNo ? `<div class="s">${esc(bk.BranchContactNo || clinic.ContactNo)}</div>` : ''}
-    <div class="s" style="margin-top:10px">${esc((slot.VisitType || 'Clinic').toUpperCase())} TOKEN NO</div>
-    <div class="t">${slot.TokenNo}</div>
-    <div style="font-size:15px;font-weight:bold">${esc(fClock(slot.Time))}</div>
-    <table>
-      <tr><td>Visit</td><td>${esc([slot.VisitType || 'Clinic', slot.Session].filter(Boolean).join(' · '))}</td></tr>
-      <tr><td>Date</td><td>${esc(fDate(data.date))} (${esc(data.day)})</td></tr>
-      ${bk.DoctorName ? `<tr><td>Doctor</td><td>${esc(bk.DoctorName)}</td></tr>` : ''}
-      <tr><td>Patient</td><td>${esc(bk.PatientName)}</td></tr>
-      <tr><td>Patient ID</td><td>${esc(bk.PatientCode)}</td></tr>
-      ${bk.MobileNo ? `<tr><td>Mobile</td><td>${esc(bk.MobileNo)}</td></tr>` : ''}
-    </table>
-    <div class="s" style="margin-top:12px">Please arrive 10 minutes before your time.</div>
-    <script>window.onload=function(){window.print();setTimeout(function(){window.close()},300)}</script>
-  </body></html>`);
-  w.document.close();
-}
 
 // Tokens split by session (Clinic: Morning, Evening), in order. Booked tokens outside today's timing go under "Other".
 function sessionsOf(slots) {
@@ -70,22 +41,18 @@ function columnsOf(groups) {
   return cols;
 }
 
-// The branch a session is held at (Token Generation), or nothing when any branch can be booked.
-function SessionBranch({ slots }) {
-  const name = slots.find((s) => s.BranchName)?.BranchName;
-  return name ? <span className="inline-flex min-w-0 items-center gap-1 rounded-md bg-teal-700 px-2.5 py-0.5 text-sm font-bold text-white shadow-sm"><MapPin size={14} className="shrink-0" /><span className="truncate">{name}</span></span> : null;
-}
-
 const GROUP_TONE = { Clinic: 'bg-brand-50 text-brand-800' };
 
 export default function Booking() {
   const toast = useToast();
-  const { clinic } = useAuth();
+  const { clinic, user } = useAuth();
+  const isDoctor = user?.role === 'Doctor'; // the server sends a doctor only their own tokens
   const [date, setDate] = useState(today());
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(false);
   const [slot, setSlot] = useState(null); // token being booked or viewed
   const branches = useBranches();
+  const tone = useDoctorTone();
 
   const load = async () => {
     if (!date) return;
@@ -116,33 +83,41 @@ export default function Booking() {
         )}
         {data?.schedule && !data.works && !data.groups.some((g) => g.slots.length) && (
           <div className="flex items-center gap-2 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-800">
-            <CalendarX2 size={16} /> No tokens on {data.day}: it is not in the token schedule. Pick another date.
+            <CalendarX2 size={16} /> {isDoctor ? `You have no tokens on ${data.day}. Pick another date.` : `No tokens on ${data.day}: it is not in the token schedule. Pick another date.`}
           </div>
         )}
         {data?.schedule && (data.works || data.groups.some((g) => g.slots.length)) && (
           <div className="fit-scroll grid gap-4 lg:grid-cols-2">
             {columnsOf(data.groups).map((c) => {
               const free = c.slots.filter((s) => !s.Booking).length;
+              const doctors = byDoctor(c.slots); // each doctor's own tokens
               return (
                 <section key={c.key} className="rounded-xl border border-ink-100 bg-ink-50/40 p-2.5">
                   <div className="mb-2 flex flex-wrap items-center gap-1.5">
                     <span className={`rounded-md px-2 py-0.5 text-sm font-semibold ${GROUP_TONE[c.VisitType]}`}>{c.title}</span>
-                    <SessionBranch slots={c.slots} />
+                    {doctors.length === 1 && <SessionBranch slots={c.slots} tone={tone(c.slots[0]?.DoctorId)} />}
                     {c.slots.length > 0 && <><Badge color="green">{free} available</Badge><Badge color="blue">{c.slots.length - free} booked</Badge></>}
                   </div>
                   {c.slots.length === 0
-                    ? <div className="py-6 text-center text-xs italic text-ink-400">Closed on {data.day}</div>
-                    : (
+                    ? <div className="py-6 text-center text-xs italic text-ink-400">{isDoctor ? `You have no tokens here on ${data.day}` : `Closed on ${data.day}`}</div>
+                    : doctors.map((list, i) => {
+                      const t = tone(list[0].DoctorId); // each doctor's tokens in their own colour
+                      return (
+                      <div key={i} className={doctors.length > 1 ? `rounded-lg border p-1.5 ${t.panel} ${i ? 'mt-1.5' : ''}` : ''}>
+                      {doctors.length > 1 && (
+                        <div className="mb-1 flex flex-wrap items-center gap-1.5">
+                          <SessionBranch slots={list} tone={t} />
+                          <span className={`ml-auto text-11 font-semibold ${t.name}`}>{list.filter((s) => !s.Booking).length} of {list.length} available</span>
+                        </div>
+                      )}
                       <div className="grid grid-cols-3 gap-1 sm:grid-cols-4 2xl:grid-cols-6">
-                        {c.slots.map((s) => (
-                          <button key={s.TokenNo} type="button" onClick={() => setSlot({ ...s, VisitType: c.VisitType })}
-                            title={s.Booking ? [s.Booking.PatientName, s.Booking.BranchName, fClock(s.Time)].filter(Boolean).join(' · ') : `Free · ${fClock(s.Time)}`}
-                            className={`rounded-md border px-1.5 py-0.5 text-left transition-colors ${s.Booking
-                              ? 'border-sky-700 bg-sky-600 shadow-sm hover:bg-sky-700'
-                              : 'border-emerald-300 bg-white hover:border-emerald-500 hover:bg-emerald-50'}`}>
+                        {list.map((s) => (
+                          <button key={s.TokenNo} type="button" disabled={!!s.Booking?.Taken} onClick={() => setSlot({ ...s, VisitType: c.VisitType })}
+                            title={s.Booking ? [s.Booking.PatientName, s.Booking.DoctorName, s.Booking.BranchName, fClock(s.Time)].filter(Boolean).join(' · ') : `Free · ${fClock(s.Time)}`}
+                            className={`rounded-md border px-1.5 py-0.5 text-left transition-colors ${s.Booking?.Taken ? 'cursor-not-allowed border-ink-400 bg-ink-500' : s.Booking ? `shadow-sm ${t.booked}` : `bg-white ${t.free}`}`}>
                             <div className="flex items-baseline justify-between gap-1">
-                              <span className={`text-sm font-bold leading-tight tabular-nums ${s.Booking ? 'text-white' : 'text-emerald-700'}`}>{s.TokenNo}</span>
-                              <span className={`text-10 leading-tight ${s.Booking ? 'text-sky-100' : 'text-ink-500'}`}>{fClock(s.Time)}</span>
+                              <span className={`text-sm font-bold leading-tight tabular-nums ${s.Booking ? 'text-white' : t.name}`}>{s.No}</span>
+                              <span className={`text-10 leading-tight ${s.Booking ? 'text-white/85' : 'text-ink-500'}`}>{fClock(s.Time)}</span>
                             </div>
                             <div className={`truncate text-10 leading-tight ${s.Booking ? 'font-semibold text-white' : 'text-emerald-600'}`}>
                               {s.Booking ? s.Booking.PatientName : 'Available'}
@@ -150,7 +125,9 @@ export default function Booking() {
                           </button>
                         ))}
                       </div>
-                    )}
+                      </div>
+                      );
+                    })}
                 </section>
               );
             })}
@@ -159,7 +136,7 @@ export default function Booking() {
       </div>
 
       <Modal open={!!slot} width="max-w-3xl" onClose={() => setSlot(null)}
-        title={slot && `${[slot.VisitType, slot.Session].filter(Boolean).join(' ')} Token ${slot.TokenNo} · ${fClock(slot.Time)}${slot.Booking ? '' : ' · Book'}`}>
+        title={slot && `${[slot.VisitType, slot.Session].filter(Boolean).join(' ')} Token ${slot.No} · ${slot.DoctorName ? `${slot.DoctorName} · ` : ''}${fClock(slot.Time)}${slot.Booking ? '' : ' · Book'}`}>
         {slot && (slot.Booking
           ? <TokenDetails data={data} slot={slot} clinic={clinic} onChanged={() => { setSlot(null); load(); }} />
           : <IssueToken data={data} slot={slot} clinic={clinic} branches={branches} onDone={() => { setSlot(null); load(); }} />)}
@@ -171,10 +148,12 @@ export default function Booking() {
 function TokenDetails({ data, slot, clinic, onChanged }) {
   const toast = useToast();
   const bk = slot.Booking;
+  const { screens } = useAuth();
+  const navigate = useNavigate();
   const [moving, setMoving] = useState(false);
   if (moving) return <MoveToken data={data} slot={slot} clinic={clinic} onCancel={() => setMoving(false)} onDone={onChanged} />;
   const cancel = async () => {
-    if (!confirm(`Cancel token ${slot.TokenNo} for ${bk.PatientName}?`)) return;
+    if (!confirm(`Cancel ${tokenName(slot)} for ${bk.PatientName}?`)) return;
     try { await api.put(`/bookings/${bk.BookingId}/cancel`); toast('Token cancelled'); onChanged(); } catch (e) { toast(errMsg(e), 'error'); }
   };
   return (
@@ -184,12 +163,14 @@ function TokenDetails({ data, slot, clinic, onChanged }) {
         <div><span className="text-ink-500">Mobile: </span>{bk.MobileNo || '—'}</div>
         <div><span className="text-ink-500">Type: </span>{bk.BookingType} · {slot.VisitType}</div>
         {bk.BranchName && <div><span className="text-ink-500">Branch: </span><span className="font-medium">{bk.BranchName}</span></div>}
+        {bk.DoctorName && <div><span className="text-ink-500">Doctor: </span><span className="font-medium">{bk.DoctorName}</span></div>}
         <div><span className="text-ink-500">Status: </span><Badge color={STATUS_COLOR[bk.Status]}>{bk.Status}</Badge></div>
         {bk.Notes && <div className="sm:col-span-2"><span className="text-ink-500">Notes: </span>{bk.Notes}</div>}
       </div>
-      <div className="flex justify-end gap-2">
+      <div className="flex flex-wrap justify-end gap-2">
         {bk.Status === 'Confirmed' && <Button variant="secondary" icon={XCircle} onClick={cancel}>Cancel Token</Button>}
-        {bk.Status === 'Confirmed' && <Button variant="secondary" icon={ArrowLeftRight} onClick={() => setMoving(true)}>Change Date / Token</Button>}
+        {bk.Status === 'Confirmed' && <Button variant="secondary" icon={CalendarClock} onClick={() => setMoving(true)}>Change Date / Token</Button>}
+        {canSwap(bk) && canSee(screens, 'swapAppointment') && <Button variant="secondary" icon={ArrowLeftRight} onClick={() => navigate('/booking/swap', { state: { date: data.date, bookingId: bk.BookingId } })}>Swap Appointment</Button>}
         <Button icon={Printer} onClick={() => printSlip(clinic, data, slot, bk)}>Print Token</Button>
       </div>
     </div>
@@ -213,18 +194,19 @@ function MoveToken({ data, slot, clinic, onCancel, onDone }) {
     setBusy(true);
     try {
       const nb = (await api.put(`/bookings/${bk.BookingId}/move`, { Date: date, VisitType: pick.VisitType, TokenNo: pick.TokenNo })).data;
-      toast(`${bk.PatientName} moved to ${pick.VisitType} token ${pick.TokenNo}, ${fDate(date)}`);
+      toast(`${bk.PatientName} moved to ${tokenName(pick)}, ${fDate(date)}`);
       if (print) printSlip(clinic, day, pick, nb);
       onDone();
     } catch (e) { toast(errMsg(e), 'error'); } finally { setBusy(false); }
   };
 
+  const tone = useDoctorTone();
   const isCurrent = (g, s) => date === data.date && g.VisitType === slot.VisitType && s.TokenNo === slot.TokenNo;
   return (
     <div className="space-y-3">
       <div className="rounded-lg bg-brand-50 px-4 py-2 text-sm">
         <span className="text-ink-500">Now: </span>
-        <span className="font-medium">{bk.PatientName}</span> · {fDate(data.date)} · {[slot.VisitType, slot.Session].filter(Boolean).join(' ')} token {slot.TokenNo} ({fClock(slot.Time)})
+        <span className="font-medium">{bk.PatientName}</span> · {fDate(data.date)} · {tokenName(slot)} ({fClock(slot.Time)})
       </div>
       <div className="flex flex-wrap items-center gap-2">
         <span className="text-sm text-ink-600">New date</span>
@@ -238,23 +220,24 @@ function MoveToken({ data, slot, clinic, onCancel, onDone }) {
           {day.groups.filter((g) => g.works).map((g) => (
             <section key={g.VisitType}>
               <span className={`mb-1 inline-block rounded-md px-2 py-0.5 text-xs font-semibold ${GROUP_TONE[g.VisitType]}`}>{g.VisitType}</span>
-              {sessionsOf(g.slots).map(([session, slots]) => (
-                <div key={session || '-'} className="mb-1.5">
-                  {session && <div className="mb-1 flex items-center gap-2 text-11 font-semibold uppercase tracking-wide text-ink-500">{session} <span className="normal-case tracking-normal"><SessionBranch slots={slots} /></span></div>}
+              {sessionsOf(g.slots).flatMap(([session, all]) => byDoctor(all).map((slots) => [session, slots])).map(([session, slots]) => (
+                <div key={`${session}-${slots[0].TokenNo}`} className="mb-1.5">
+                  {session && <div className="mb-1 flex items-center gap-2 text-11 font-semibold uppercase tracking-wide text-ink-500">{session} <span className="normal-case tracking-normal"><SessionBranch slots={slots} tone={tone(slots[0].DoctorId)} /></span></div>}
                   <div className="grid grid-cols-3 gap-1.5 sm:grid-cols-6">
                     {slots.map((s) => {
                       const cur = isCurrent(g, s);
                       const sel = pick && pick.VisitType === g.VisitType && pick.TokenNo === s.TokenNo;
-                      const taken = !!s.Booking;
+                      const passed = !s.Booking && timePassed(`${date} ${s.Time}`);
+                      const taken = !!s.Booking || passed;
                       return (
                         <button key={s.TokenNo} type="button" disabled={taken} onClick={() => setPick({ ...s, VisitType: g.VisitType })}
-                          title={cur ? 'Current token' : taken ? `Booked: ${s.Booking.PatientName}` : 'Free'}
+                          title={cur ? 'Current token' : passed ? 'Time passed' : taken ? `Booked: ${s.Booking.PatientName}` : 'Free'}
                           className={`rounded-md border px-2 py-1 text-left text-xs transition-colors ${sel
                             ? 'border-brand-600 bg-brand-600 text-white'
                             : cur ? 'border-amber-300 bg-amber-50 text-amber-800'
                               : taken ? 'cursor-not-allowed border-ink-200 bg-ink-50 text-ink-300'
                                 : 'border-emerald-300 bg-white text-emerald-700 hover:bg-emerald-50'}`}>
-                          <span className="font-bold tabular-nums">{s.TokenNo}</span> <span className={sel ? 'text-white/80' : 'text-ink-500'}>{fClock(s.Time)}</span>
+                          <span className="font-bold tabular-nums">{s.No}</span> <span className={sel ? 'text-white/80' : 'text-ink-500'}>{fClock(s.Time)}</span>
                         </button>
                       );
                     })}
@@ -266,7 +249,7 @@ function MoveToken({ data, slot, clinic, onCancel, onDone }) {
         </div>
       )}
       <div className="flex flex-wrap items-center justify-end gap-2 border-t border-ink-100 pt-3">
-        {pick && <span className="mr-auto text-sm">Move to <b>{fDate(date)}</b> · {[pick.VisitType, pick.Session].filter(Boolean).join(' ')} token <b>{pick.TokenNo}</b> ({fClock(pick.Time)})</span>}
+        {pick && <span className="mr-auto text-sm">Move to <b>{fDate(date)}</b> · <b>{tokenName(pick)}</b> ({fClock(pick.Time)})</span>}
         <Button variant="secondary" onClick={onCancel}>Back</Button>
         <Button variant="secondary" icon={ArrowLeftRight} loading={busy} disabled={!pick} onClick={() => move(false)}>Move</Button>
         <Button icon={Printer} loading={busy} disabled={!pick} onClick={() => move(true)}>Move &amp; Print</Button>
@@ -320,10 +303,12 @@ function NewPatient({ initial, branches, onCancel, onSaved }) {
 
 function IssueToken({ data, slot, clinic, branches, onDone }) {
   const toast = useToast();
+  const { user } = useAuth();
+  const ownName = user?.role === 'Doctor' ? user.fullName || user.userName : ''; // a doctor books for themselves
   const [q, setQ] = useState({ name: '', mobile: '' });
   const [rows, setRows] = useState(null);
   const [sel, setSel] = useState(null);
-  const [f, setF] = useState({ BookingType: 'Booking', DoctorId: '', Notes: '' });
+  const [f, setF] = useState({ BookingType: 'Booking', DoctorId: undefined, Notes: '' });
   const [busy, setBusy] = useState(false);
   const [doctors, setDoctors] = useState([]);
   const [adding, setAdding] = useState(false); // registering a new patient
@@ -335,6 +320,10 @@ function IssueToken({ data, slot, clinic, branches, onDone }) {
   // computer's last one; staff can change it for this visit.
   const branchId = slot.BranchId ?? f.BranchId ?? branches.pickDefault(sel?.BranchId);
 
+  // A token of a session with a doctor (Token Generation) is that doctor's own; otherwise staff pick one of the branch.
+  const branchDoctors = doctors.filter((d) => worksAt(d, branchId));
+  const doctorId = slot.DoctorId ?? branchDoctors.find((d) => d.EmployeeId === Number(f.DoctorId))?.EmployeeId ?? '';
+
   const search = async (e) => {
     e?.preventDefault();
     setRows((await api.get('/patients', { params: q })).data);
@@ -343,22 +332,22 @@ function IssueToken({ data, slot, clinic, branches, onDone }) {
   const heldToken = (pid) => {
     for (const g of data.groups || []) {
       const s = g.slots.find((x) => x.Booking && x.Booking.PatientId === pid && x.Booking.Status !== 'Cancelled');
-      if (s) return { VisitType: g.VisitType, TokenNo: s.TokenNo, Time: s.Time };
+      if (s) return { VisitType: g.VisitType, No: s.No, Time: s.Time };
     }
     return null;
   };
   const pick = (r) => {
     const held = heldToken(r.PatientId);
-    if (held) toast(`${r.Name} already has ${held.VisitType} token ${held.TokenNo} (${fClock(held.Time)}) on this day. One token per patient per day.`, 'error');
+    if (held) toast(`${r.Name} already has ${held.VisitType} token ${held.No} (${fClock(held.Time)}) on this day. One token per patient per day.`, 'error');
     else setSel(r);
   };
   const issue = async (print) => {
     if (showBranch && !branchId) return toast('Select a branch', 'error');
     setBusy(true);
     try {
-      const bk = (await api.post('/tokens', { Date: data.date, TokenNo: slot.TokenNo, VisitType: slot.VisitType, PatientId: sel.PatientId, ...f, BranchId: branchId, ...wa.payload() })).data;
+      const bk = (await api.post('/tokens', { Date: data.date, TokenNo: slot.TokenNo, VisitType: slot.VisitType, PatientId: sel.PatientId, ...f, DoctorId: doctorId, BranchId: branchId, ...wa.payload() })).data;
       if (!slot.BranchId) rememberBranch(branchId);
-      toast(`${slot.VisitType} token ${slot.TokenNo} booked for ${sel.Name}`);
+      toast(`${tokenName({ ...slot, DoctorName: bk.DoctorName })} booked for ${sel.Name}`);
       waResult(toast, bk.whatsapp);
       if (print) printSlip(clinic, data, slot, bk);
       onDone();
@@ -381,10 +370,14 @@ function IssueToken({ data, slot, clinic, branches, onDone }) {
             </Select>
           </Field>
           <Field label="Doctor">
-            <Select value={f.DoctorId} onChange={(e) => setF({ ...f, DoctorId: e.target.value })}>
-              <option value="">— Any doctor —</option>
-              {doctors.map((d) => <option key={d.EmployeeId} value={d.EmployeeId}>{d.Name}</option>)}
-            </Select>
+            {slot.DoctorId || ownName
+              ? <Input readOnly value={slot.DoctorName || ownName} title={slot.DoctorId ? 'Set for this session in Token Generation' : undefined} />
+              : (
+                <Select value={doctorId} onChange={(e) => setF({ ...f, DoctorId: e.target.value })}>
+                  <option value="">— Any doctor —</option>
+                  {branchDoctors.map((d) => <option key={d.EmployeeId} value={d.EmployeeId}>{d.Name}</option>)}
+                </Select>
+              )}
           </Field>
           {slot.BranchId
             ? <Field label="Branch"><Input readOnly value={slot.BranchName} title="Set for this session in Token Generation" /></Field>
@@ -418,7 +411,7 @@ function IssueToken({ data, slot, clinic, branches, onDone }) {
           { label: '', className: 'text-right', render: (r) => {
             const held = heldToken(r.PatientId);
             return held
-              ? <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2 py-0.5 text-xs font-medium text-amber-700" title="One token per patient per day">Already booked · {held.VisitType} #{held.TokenNo} · {fClock(held.Time)}</span>
+              ? <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2 py-0.5 text-xs font-medium text-amber-700" title="One token per patient per day">Already booked · {held.VisitType} #{held.No} · {fClock(held.Time)}</span>
               : <span className="text-xs font-medium text-brand-700">Select →</span>;
           } },
         ]} />

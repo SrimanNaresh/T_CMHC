@@ -1,6 +1,7 @@
 // Booking / Walk-in, Examine, Treatment master, Patient History, Billing, Dashboard
 import { Router } from 'express';
 import { query, h, bad, nz, num, withTransaction } from '../db/query.js';
+import { docOf, MINE, BILL_SEEN } from '../middleware/scope.js';
 import { loadBill } from '../services/billPdf.js';
 import { ensureAssessmentSchema } from './assessmentOptions.js';
 import { sendTemplateToPatient } from './whatsapp.js';
@@ -26,12 +27,12 @@ router.get('/bookings', h(async (req, res) => {
   await ensureDraftSchema();
   // HasVitals: the Examine list shows a patient once the vital signs are entered.
   res.json(await query(`${BOOKING_SELECT.replace('SELECT', 'SELECT CASE WHEN EXISTS (SELECT 1 FROM VitalSign vs WHERE vs.BookingId = b.BookingId) THEN 1 ELSE 0 END AS HasVitals, CASE WHEN EXISTS (SELECT 1 FROM VisitDraft vd WHERE vd.BookingId = b.BookingId) THEN 1 ELSE 0 END AS HasDraft,')}
-    WHERE (@f IS NULL OR CAST(b.ConfirmTime AS DATE) >= @f)
+    WHERE ${MINE('b')} AND (@f IS NULL OR CAST(b.ConfirmTime AS DATE) >= @f)
       AND (@t IS NULL OR CAST(b.ConfirmTime AS DATE) <= @t)
       AND (@st='' OR b.Status=@st)
       AND (@s='' OR p.Name LIKE '%'+@s+'%' OR p.MobileNo LIKE '%'+@s+'%' OR p.PatientCode LIKE '%'+@s+'%')
     ORDER BY b.ConfirmTime DESC`,
-  { f: nz(from) || null, t: nz(to) || null, st: String(status), s: String(search).trim() }));
+  { f: nz(from) || null, t: nz(to) || null, st: String(status), s: String(search).trim(), doc: docOf(req) }));
 }));
 
 router.post('/bookings', h(async (req, res) => {
@@ -52,7 +53,7 @@ router.post('/bookings', h(async (req, res) => {
     const [r] = await query(`INSERT INTO Booking (PatientId, DoctorId, BookingType, ConfirmTime, Notes, CreatedBy, CheckInTime, VisitTokenNo)
       OUTPUT INSERTED.BookingId, INSERTED.VisitTokenNo VALUES (@p, @d, @bt, ISNULL(CAST(@w AS DATETIME), GETDATE()), @n, @u,
         CASE WHEN @tn IS NOT NULL THEN GETDATE() END, @tn)`, {
-      p: Number(b.PatientId), d: b.DoctorId ? Number(b.DoctorId) : null, bt: b.BookingType || 'Walk-in',
+      p: Number(b.PatientId), d: docOf(req) || (b.DoctorId ? Number(b.DoctorId) : null), bt: b.BookingType || 'Walk-in',
       w: when, n: nz(b.Notes), u: req.user.userName, tn: isToday ? next.tokenNo : null,
     }, tx);
     return r;
@@ -69,6 +70,7 @@ export const ensureCheckIn = () => {
   checkInReady ||= query(`
     IF COL_LENGTH('Booking', 'CheckInTime') IS NULL ALTER TABLE Booking ADD CheckInTime DATETIME NULL;
     IF COL_LENGTH('Booking', 'VisitType') IS NULL ALTER TABLE Booking ADD VisitType NVARCHAR(20) NULL;
+    IF COL_LENGTH('Booking', 'DoctorTokenNo') IS NULL ALTER TABLE Booking ADD DoctorTokenNo INT NULL;
     IF COL_LENGTH('Booking', 'VisitTokenNo') IS NULL
     BEGIN
       ALTER TABLE Booking ADD VisitTokenNo INT NULL;
@@ -80,7 +82,11 @@ export const ensureCheckIn = () => {
   return checkInReady;
 };
 
-// Two numbers on a visit: TokenNo = the token booked in advance (B-Token, tied to a time); VisitTokenNo = given to
+// A booked token has two numbers: TokenNo is unique in the day and finds the token in the schedule; DoctorTokenNo is
+// the one people see, 1, 2, 3… for each doctor. Empty on bookings made before it existed: those show TokenNo.
+const seenNo = (b) => b.DoctorTokenNo ?? b.TokenNo;
+
+// Two numbers on a visit: the token booked in advance (B-Token, tied to a time), and VisitTokenNo = given to
 // every patient on Confirm, 1, 2, 3… in arrival order each day. A cancelled visit's number is not given again.
 // Locks the day's numbers, so call it inside a transaction. Returns { date, tokenNo } for today.
 async function nextVisitToken(tx) {
@@ -97,7 +103,7 @@ router.get('/checkin', h(async (req, res) => {
   const n = String(req.query.name || '').trim(); const m = String(req.query.mobile || '').trim();
   const searching = !!(n || m);
   res.json(await query(`
-    SELECT TOP 500 p.*, a.BookingId, a.ConfirmTime AS ApptTime, a.TokenNo, ISNULL(a.VisitType, 'Clinic') AS VisitType,
+    SELECT TOP 500 p.*, a.BookingId, a.ConfirmTime AS ApptTime, a.TokenNo, a.DoctorTokenNo, ISNULL(a.VisitType, 'Clinic') AS VisitType,
            a.VisitTokenNo, a.BookingType, a.Status AS BookingStatus, a.CheckInTime, vs.VitalId, e.Name AS DoctorName,
            -- New patient: has not come to the clinic before this visit (missed and cancelled appointments don't count).
            CASE WHEN EXISTS (SELECT 1 FROM Booking o WHERE o.PatientId = p.PatientId AND o.BookingId <> ISNULL(a.BookingId, 0)
@@ -105,7 +111,7 @@ router.get('/checkin', h(async (req, res) => {
                                AND o.ConfirmTime < ISNULL(a.ConfirmTime, '99991231')) THEN 0 ELSE 1 END AS IsNewPatient
     FROM Patient p
     OUTER APPLY (SELECT TOP 1 b.* FROM Booking b
-                 WHERE b.PatientId = p.PatientId AND b.Status <> 'Cancelled'
+                 WHERE b.PatientId = p.PatientId AND b.Status <> 'Cancelled' AND ${MINE('b')}
                    AND CAST(b.ConfirmTime AS DATE) >= ISNULL(CAST(@d AS DATE), CAST(GETDATE() AS DATE))
                    AND (@srch = 1 OR CAST(b.ConfirmTime AS DATE) = ISNULL(CAST(@d AS DATE), CAST(GETDATE() AS DATE)))
                  ORDER BY b.ConfirmTime) a
@@ -116,7 +122,7 @@ router.get('/checkin', h(async (req, res) => {
       AND (@n = '' OR p.Name LIKE '%'+@n+'%')
       AND (@m = '' OR p.MobileNo LIKE '%'+@m+'%')
     ORDER BY CASE WHEN a.BookingId IS NULL THEN 1 ELSE 0 END, a.ConfirmTime, p.PatientId DESC`,
-  { d: date, n, m, srch: searching ? 1 : 0 }));
+  { d: date, n, m, srch: searching ? 1 : 0, doc: docOf(req) }));
 }));
 
 // Confirm: marks today's appointment as arrived (checked in) and gives the visit its token.
@@ -217,7 +223,26 @@ END`;
 // The branch the doctor sits at in that session (NULL = any branch).
 const SESSION_BRANCH_SQL = `
 IF COL_LENGTH('TokenDaySchedule', 'BranchId') IS NULL
-ALTER TABLE TokenDaySchedule ADD BranchId INT NULL CONSTRAINT FK_TokenDaySchedule_Branch REFERENCES Branch(BranchId);`;
+ALTER TABLE TokenDaySchedule ADD BranchId INT NULL CONSTRAINT FK_TokenDaySchedule_Branch REFERENCES Branch(BranchId);
+-- The doctor of the session; NULL = any doctor.
+IF COL_LENGTH('TokenDaySchedule', 'DoctorId') IS NULL
+ALTER TABLE TokenDaySchedule ADD DoctorId INT NULL CONSTRAINT FK_TokenDaySchedule_Doctor REFERENCES Employee(EmployeeId);
+-- More doctors in the same session, each with their own timing (Seq 2, 3, ...). The first one is in TokenDaySchedule.
+IF OBJECT_ID('TokenDayDoctor', 'U') IS NULL
+CREATE TABLE TokenDayDoctor (
+    DayName      NVARCHAR(3)   NOT NULL,
+    VisitType    NVARCHAR(20)  NOT NULL,
+    Session      NVARCHAR(10)  NOT NULL,
+    Seq          INT           NOT NULL,
+    FromTime     NVARCHAR(10)  NOT NULL,
+    ToTime       NVARCHAR(10)  NOT NULL,
+    BreakFrom    NVARCHAR(10)  NULL,
+    BreakTo      NVARCHAR(10)  NULL,
+    TokenMinutes INT           NOT NULL,
+    BranchId     INT NULL CONSTRAINT FK_TokenDayDoctor_Branch REFERENCES Branch(BranchId),
+    DoctorId     INT NULL CONSTRAINT FK_TokenDayDoctor_Doctor REFERENCES Employee(EmployeeId),
+    CONSTRAINT PK_TokenDayDoctor PRIMARY KEY (DayName, VisitType, Session, Seq)
+);`;
 async function createDaySchedule() {
   const [r] = await query(DAY_SCHEDULE_SQL);
   if (r?.Created) {
@@ -246,20 +271,38 @@ const SESSIONS = { Clinic: ['Morning', 'Evening'] };
 const sessionOrder = (r) => SESSIONS[r.VisitType]?.indexOf(r.Session) ?? 0;
 async function loadDaySchedules() {
   await ensureDaySchedule();
-  // A session whose branch was removed since is open for any branch again.
-  const rows = await query(`SELECT t.DayName, t.VisitType, t.Session, t.FromTime, t.ToTime, t.BreakFrom, t.BreakTo, t.TokenMinutes, br.BranchId, br.BranchName
-    FROM TokenDaySchedule t LEFT JOIN Branch br ON br.BranchId=t.BranchId AND br.IsActive=1`);
+  await ensureCheckIn(); // Booking.DoctorTokenNo
+  // A session whose branch was removed since is open for any branch again; one whose doctor was removed, or no
+  // longer works at that branch, is open for any doctor again.
+  const rows = await query(`SELECT t.DayName, t.VisitType, t.Session, t.Seq, t.FromTime, t.ToTime, t.BreakFrom, t.BreakTo, t.TokenMinutes, br.BranchId, br.BranchName,
+      e.EmployeeId AS DoctorId, e.Name AS DoctorName
+    FROM (SELECT DayName, VisitType, Session, 1 AS Seq, FromTime, ToTime, BreakFrom, BreakTo, TokenMinutes, BranchId, DoctorId FROM TokenDaySchedule
+      UNION ALL
+      SELECT DayName, VisitType, Session, Seq, FromTime, ToTime, BreakFrom, BreakTo, TokenMinutes, BranchId, DoctorId FROM TokenDayDoctor) t
+    LEFT JOIN Branch br ON br.BranchId=t.BranchId AND br.IsActive=1
+    LEFT JOIN Employee e ON e.EmployeeId=t.DoctorId AND e.IsActive=1 AND e.EmpType='Doctor'
+      AND (br.BranchId IS NULL OR NOT EXISTS (SELECT 1 FROM EmployeeBranch x WHERE x.EmployeeId=e.EmployeeId)
+        OR EXISTS (SELECT 1 FROM EmployeeBranch x WHERE x.EmployeeId=e.EmployeeId AND x.BranchId=br.BranchId))`);
   return rows.sort((x, y) => WEEK.indexOf(x.DayName) - WEEK.indexOf(y.DayName)
-    || VISIT_TYPES.indexOf(x.VisitType) - VISIT_TYPES.indexOf(y.VisitType) || sessionOrder(x) - sessionOrder(y));
+    || VISIT_TYPES.indexOf(x.VisitType) - VISIT_TYPES.indexOf(y.VisitType) || x.Seq - y.Seq || sessionOrder(x) - sessionOrder(y));
 }
-// One visit type's tokens on one weekday: each session's tokens in order, numbered on from 1 through the day.
+// One visit type's tokens on one weekday, numbered on from 1: the first doctor's Morning and Evening, then the second
+// doctor's, and so on, so a doctor added to a session does not change the numbers already given to patients.
+// No: the number people see. Each doctor's tokens of the day start at 1 and run on in time order.
 function daySlots(all, day, vt) {
   const out = [];
-  for (const r of all.filter((x) => x.DayName === day && x.VisitType === vt)) {
-    for (const s of tokenSlots(r)) out.push({ TokenNo: out.length + 1, Time: s.Time, Session: r.Session, BranchId: r.BranchId, BranchName: r.BranchName });
+  const rows = all.filter((x) => x.DayName === day && x.VisitType === vt);
+  for (const r of rows) {
+    for (const s of tokenSlots(r)) out.push({ Seq: r.Seq, TokenNo: out.length + 1, Time: s.Time, Session: r.Session, BranchId: r.BranchId, BranchName: r.BranchName, DoctorId: r.DoctorId, DoctorName: r.DoctorName });
   }
+  const last = {};
+  for (const s of [...out].sort((x, y) => x.Time.localeCompare(y.Time))) s.No = last[s.DoctorId || 0] = (last[s.DoctorId || 0] || 0) + 1;
   return out;
 }
+// The schedule's slot of one token on a date ('YYYY-MM-DD'), if the timing still has it.
+const slotOn = (all, date, vt, tokenNo) => daySlots(all, DAY_NAMES[new Date(`${date}T00:00:00Z`).getUTCDay()], vt).find((s) => s.TokenNo === tokenNo);
+// "Dr Kumar's token 3", for messages.
+const slotName = (vt, s) => `${s.DoctorName ? `${s.DoctorName}'s` : vt} token ${s.No}`;
 const visitType = (v) => { const t = v || 'Clinic'; if (!VISIT_TYPES.includes(t)) throw bad('Visit type must be Clinic'); return t; };
 
 function checkDay(b) {
@@ -288,28 +331,47 @@ router.get('/token-schedule', h(async (req, res) => {
   res.json({ days, totals: { Clinic: sum('Clinic'), All: sum('Clinic') } });
 }));
 
-// Body: { days: [{ DayName, VisitType, FromTime, ToTime, BreakFrom, BreakTo, TokenMinutes, BranchId }] } — open timings only.
+// Several rows of the same day and session are its doctors, in order.
+// Body: { days: [{ DayName, VisitType, FromTime, ToTime, BreakFrom, BreakTo, TokenMinutes, BranchId, DoctorId }] } — open timings only.
 router.post('/token-schedule', h(async (req, res) => {
   const list = Array.isArray(req.body?.days) ? req.body.days : [];
   if (!list.length) throw bad('Add timing for at least one day');
   const ps = list.map(checkDay);
-  if (new Set(ps.map((p) => `${p.d}|${p.v}|${p.s}`)).size !== ps.length) throw bad('A day is listed twice');
-  // A day's Clinic Evening must start after its Morning ends.
-  for (const e of ps.filter((p) => p.v === 'Clinic' && p.s === 'Evening')) {
-    const m = ps.find((p) => p.d === e.d && p.v === 'Clinic' && p.s === 'Morning');
-    if (m && toMin(e.f) < toMin(m.t)) throw bad(`${e.d}: Clinic Evening must start after Morning ends`);
-  }
   await ensureDaySchedule();
   const branchIds = (await query('SELECT BranchId FROM Branch WHERE IsActive=1')).map((r) => r.BranchId);
+  const doctors = await query("SELECT EmployeeId, Name FROM Employee WHERE IsActive=1 AND EmpType='Doctor'");
+  const places = await query('SELECT EmployeeId, BranchId FROM EmployeeBranch');
   ps.forEach((p, i) => {
     p.br = Number(list[i].BranchId) || null;
     if (p.br && !branchIds.includes(p.br)) throw bad(`${p.d} ${p.s}: branch not found`);
+    p.dr = Number(list[i].DoctorId) || null;
+    if (!p.dr) return;
+    const doc = doctors.find((d) => d.EmployeeId === p.dr);
+    if (!doc) throw bad(`${p.d} ${p.s}: doctor not found`);
+    const at = places.filter((x) => x.EmployeeId === p.dr).map((x) => x.BranchId); // none = all branches
+    if (p.br && at.length && !at.includes(p.br)) throw bad(`${p.d} ${p.s}: ${doc.Name} does not work at this branch`);
+  });
+  ps.forEach((p, i) => {
+    const same = (x) => x.d === p.d && x.v === p.v && x.s === p.s;
+    p.q = ps.slice(0, i).filter(same).length + 1;
+    if (!p.dr && ps.filter(same).length > 1) throw bad(`${p.d} ${p.s}: choose a doctor for each time slot`);
+    // One doctor cannot be in two places at once; "Any doctor" counts as everyone. Different doctors may sit together.
+    for (const x of ps.slice(0, i).filter((y) => y.d === p.d && y.v === p.v && (!y.dr || !p.dr || y.dr === p.dr))) {
+      const who = doctors.find((d) => d.EmployeeId === (p.dr || x.dr))?.Name;
+      if (x.s === p.s) {
+        if (toMin(x.f) < toMin(p.t) && toMin(p.f) < toMin(x.t)) throw bad(`${p.d} ${p.s}: ${who} has two time slots at the same time`);
+      } else {
+        const [mo, ev] = x.s === 'Morning' ? [x, p] : [p, x];
+        if (toMin(ev.f) < toMin(mo.t)) throw bad(`${p.d}: ${who ? `${who}'s ` : ''}Evening must start after Morning ends`);
+      }
+    }
   });
   await withTransaction(async (tx) => {
-    await query('DELETE FROM TokenDaySchedule', {}, tx);
+    await query('DELETE FROM TokenDayDoctor; DELETE FROM TokenDaySchedule', {}, tx);
     for (const p of ps) {
-      await query(`INSERT INTO TokenDaySchedule (DayName, VisitType, Session, FromTime, ToTime, BreakFrom, BreakTo, TokenMinutes, BranchId)
-        VALUES (@d,@v,@s,@f,@t,@bf,@bt,@m,@br)`, p, tx);
+      const [table, seq, q] = p.q > 1 ? ['TokenDayDoctor', 'Seq, ', '@q,'] : ['TokenDaySchedule', '', ''];
+      await query(`INSERT INTO ${table} (DayName, VisitType, Session, ${seq}FromTime, ToTime, BreakFrom, BreakTo, TokenMinutes, BranchId, DoctorId)
+        VALUES (@d,@v,@s,${q}@f,@t,@bf,@bt,@m,@br,@dr)`, p, tx);
     }
   });
   res.json({ ok: true });
@@ -317,10 +379,12 @@ router.post('/token-schedule', h(async (req, res) => {
 
 const validDate = (d) => { if (!/^\d{4}-\d{2}-\d{2}$/.test(String(d || ''))) throw bad('Select a date'); return String(d); };
 
-// Tokens are numbered for the whole clinic per day; the doctor on a token is optional.
-// Tokens are numbered per day and per visit type (Clinic only); the doctor on a token is optional.
+// A day's tokens per visit type (Clinic only), free and booked; the doctor on a token is optional.
+// A signed-in doctor gets their own tokens and the "any doctor" ones; a token there that another doctor's patient has
+// only says that it is taken.
 router.get('/tokens', h(async (req, res) => {
   const date = validDate(req.query.date);
+  const doc = docOf(req);
   const day = DAY_NAMES[new Date(`${date}T00:00:00Z`).getUTCDay()];
   const all = await loadDaySchedules();
   await ensureBranchSchema();
@@ -329,10 +393,14 @@ router.get('/tokens', h(async (req, res) => {
   // Per visit type: that day's tokens. A type with no timing that day shows no free tokens; tokens already
   // booked always show (also any beyond the current timing), so they can still be printed or cancelled.
   const groups = VISIT_TYPES.map((vt) => {
-    const open = daySlots(all, day, vt);
+    const own = (x) => !doc || !x.DoctorId || x.DoctorId === doc;
     const mine = booked.filter((b) => b.TokenVisitType === vt);
-    const slots = open.map((s) => ({ ...s, Booking: mine.find((b) => b.TokenNo === s.TokenNo) || null }));
-    for (const b of mine) if (!slots.some((s) => s.TokenNo === b.TokenNo)) slots.push({ TokenNo: b.TokenNo, Time: b.TokenTime, Booking: b });
+    const open = daySlots(all, day, vt).filter((s) => own(s) || (doc && mine.some((b) => b.TokenNo === s.TokenNo && b.DoctorId === doc)));
+    const slots = open.map((s) => {
+      const Booking = mine.find((b) => b.TokenNo === s.TokenNo) || null;
+      return { ...s, No: Booking ? seenNo(Booking) : s.No, Booking: Booking && !own(Booking) ? { Taken: true, Status: 'Booked', PatientName: 'Booked' } : Booking }; // a booked token keeps the number the patient was given
+    });
+    for (const b of mine.filter(own)) if (!slots.some((s) => s.TokenNo === b.TokenNo)) slots.push({ TokenNo: b.TokenNo, No: seenNo(b), Time: b.TokenTime, Booking: b });
     slots.sort((x, y) => x.TokenNo - y.TokenNo);
     return { VisitType: vt, works: open.length > 0, slots };
   });
@@ -340,8 +408,9 @@ router.get('/tokens', h(async (req, res) => {
 }));
 
 // The token a booking asks for ({ Date, VisitType, TokenNo }): today or later, a working day for that
-// visit type, and a token in that day's timing. Returns { date, vt, slot }.
-async function wantedSlot(b) {
+// visit type, and a token in that day's timing. doc: a signed-in doctor, who books only their own tokens and the
+// "any doctor" ones. Returns { date, vt, slot }.
+async function wantedSlot(b, doc) {
   const date = validDate(b.Date);
   const now = new Date();
   const todayStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
@@ -352,20 +421,24 @@ async function wantedSlot(b) {
   if (!open.length) throw bad(`${day} has no ${vt} timing in the token schedule`);
   const slot = open.find((s) => s.TokenNo === Number(b.TokenNo));
   if (!slot) throw bad('That token is not in the token schedule');
+  if (doc && slot.DoctorId && slot.DoctorId !== doc) throw bad(`This is ${slot.DoctorName}'s token`, 403);
   return { date, vt, slot };
 }
+
+// The current minute on the clinic's clock (GETDATE(), as for every saved time): a token before it has passed.
+const NOW_MINUTE = 'DATEADD(minute, DATEDIFF(minute, 0, GETDATE()), 0)';
 
 // Locks that day's token so two desks can't hand out the same one; fails if someone else holds it.
 async function claimToken(tx, date, vt, slot, exceptBookingId = 0) {
   const taken = await query(`SELECT BookingId FROM Booking WITH (UPDLOCK, HOLDLOCK)
     WHERE CAST(ConfirmTime AS DATE)=@dt AND TokenNo=@tn AND ISNULL(VisitType, 'Clinic')=@vt AND Status<>'Cancelled' AND BookingId<>@x`,
   { dt: date, tn: slot.TokenNo, vt, x: exceptBookingId }, tx);
-  if (taken.length) throw bad(`${vt} token ${slot.TokenNo} is already taken`);
+  if (taken.length) throw bad(`${slotName(vt, slot)} is already taken`);
 }
 
 // One token per patient per day: any booking that day that is not cancelled (Confirmed, Examined or Billed) blocks another.
 async function oneTokenPerDay(tx, patientId, date, exceptId = 0) {
-  const [d] = await query(`SELECT TOP 1 p.Name, b.TokenNo, ISNULL(b.VisitType, 'Clinic') AS VisitType, CONVERT(VARCHAR(5), b.ConfirmTime, 108) AS Tm
+  const [d] = await query(`SELECT TOP 1 p.Name, b.TokenNo, b.DoctorTokenNo, ISNULL(b.VisitType, 'Clinic') AS VisitType, CONVERT(VARCHAR(5), b.ConfirmTime, 108) AS Tm
     FROM Booking b JOIN Patient p ON p.PatientId=b.PatientId
     WHERE b.PatientId=@p AND b.Status<>'Cancelled' AND CAST(b.ConfirmTime AS DATE)=@dt AND b.BookingId<>@id
     ORDER BY b.ConfirmTime`, { p: Number(patientId), dt: date, id: exceptId }, tx);
@@ -373,16 +446,18 @@ async function oneTokenPerDay(tx, patientId, date, exceptId = 0) {
   const [h, m] = d.Tm.split(':').map(Number);
   const at = `${((h + 11) % 12) + 1}:${String(m).padStart(2, '0')} ${h < 12 ? 'AM' : 'PM'}`;
   throw bad(d.TokenNo
-    ? `${d.Name} already has ${d.VisitType} token ${d.TokenNo} (${at}) on that day. One token per patient per day.`
+    ? `${d.Name} already has ${d.VisitType} token ${seenNo(d)} (${at}) on that day. One token per patient per day.`
     : `${d.Name} already has a visit at ${at} on that day. One token per patient per day.`);
 }
 
 router.post('/tokens', h(async (req, res) => {
   const b = req.body || {};
   if (!b.PatientId) throw bad('Select a patient');
-  const { date, vt, slot } = await wantedSlot(b);
-  let doctorId = null;
-  if (b.DoctorId) {
+  const doc = docOf(req);
+  const { date, vt, slot } = await wantedSlot(b, doc);
+  let doctorId = slot.DoctorId || null; // the session's doctor; picked at the desk only when the session has none
+  if (doc) doctorId = doc;
+  else if (b.DoctorId && !slot.DoctorId) {
     const [d] = await query(`SELECT EmployeeId FROM Employee WHERE EmployeeId=@id AND EmpType='Doctor' AND IsActive=1`, { id: Number(b.DoctorId) });
     if (!d) throw bad('Doctor not found');
     doctorId = d.EmployeeId;
@@ -392,9 +467,9 @@ router.post('/tokens', h(async (req, res) => {
   const row = await withTransaction(async (tx) => {
     await claimToken(tx, date, vt, slot);
     await oneTokenPerDay(tx, b.PatientId, date);
-    const [r] = await query(`INSERT INTO Booking (PatientId, DoctorId, BookingType, ConfirmTime, Notes, CreatedBy, TokenNo, VisitType, BranchId)
-      OUTPUT INSERTED.BookingId VALUES (@p, @d, @bt, CAST(@w AS DATETIME), @n, @u, @tn, @vt, @br)`, {
-      p: Number(b.PatientId), d: doctorId, bt: b.BookingType || 'Booking', w: `${date} ${slot.Time}`, n: nz(b.Notes), u: req.user.userName, tn: slot.TokenNo, vt, br: branchId,
+    const [r] = await query(`INSERT INTO Booking (PatientId, DoctorId, BookingType, ConfirmTime, Notes, CreatedBy, TokenNo, DoctorTokenNo, VisitType, BranchId)
+      OUTPUT INSERTED.BookingId VALUES (@p, @d, @bt, CAST(@w AS DATETIME), @n, @u, @tn, @no, @vt, @br)`, {
+      p: Number(b.PatientId), d: doctorId, bt: b.BookingType || 'Booking', w: `${date} ${slot.Time}`, n: nz(b.Notes), u: req.user.userName, tn: slot.TokenNo, no: slot.No, vt, br: branchId,
     }, tx);
     return r;
   });
@@ -403,23 +478,63 @@ router.post('/tokens', h(async (req, res) => {
   res.json({ ...full, whatsapp });
 }));
 
-// Moves a confirmed booking to another date and/or token. Patient, doctor and notes stay; the branch follows the
-// new session's branch, if it has one.
+// Moves a confirmed booking to another date and/or token. Patient and notes stay; the branch and doctor follow the
+// new session, if it has them.
 router.put('/bookings/:id/move', h(async (req, res) => {
   const id = Number(req.params.id);
-  const [bk] = await query('SELECT BookingId, PatientId, Status FROM Booking WHERE BookingId=@id', { id });
+  const [bk] = await query("SELECT BookingId, PatientId, Status, TokenNo, ISNULL(VisitType, 'Clinic') AS VisitType, CONVERT(CHAR(10), ConfirmTime, 23) AS Dt FROM Booking WHERE BookingId=@id", { id });
   if (!bk) throw bad('Not found', 404);
   if (bk.Status !== 'Confirmed') throw bad(`Cannot change a booking that is already ${bk.Status}`);
-  const { date, vt, slot } = await wantedSlot(req.body || {});
+  const { date, vt, slot } = await wantedSlot(req.body || {}, docOf(req));
   await ensureBranchSchema();
+  const [late] = await query(`SELECT 1 AS x WHERE CAST(@w AS DATETIME) < ${NOW_MINUTE}`, { w: `${date} ${slot.Time}` });
+  if (late) throw bad(`The time of ${slotName(vt, slot)} has already passed today. Pick a later token.`);
   await withTransaction(async (tx) => {
     await claimToken(tx, date, vt, slot, id);
     await oneTokenPerDay(tx, bk.PatientId, date, id);
-    await query(`UPDATE Booking SET ConfirmTime=CAST(@w AS DATETIME), TokenNo=@tn, VisitType=@vt, BranchId=ISNULL(@br, BranchId) WHERE BookingId=@id`,
-      { w: `${date} ${slot.Time}`, tn: slot.TokenNo, vt, id, br: slot.BranchId || null }, tx);
+    await query(`UPDATE Booking SET ConfirmTime=CAST(@w AS DATETIME), TokenNo=@tn, DoctorTokenNo=@no, VisitType=@vt, BranchId=ISNULL(@br, BranchId), DoctorId=ISNULL(@dr, DoctorId) WHERE BookingId=@id`,
+      { w: `${date} ${slot.Time}`, tn: slot.TokenNo, no: slot.No, vt, id, br: slot.BranchId || null, dr: slot.DoctorId || null }, tx);
   });
   const [full] = await query(`${BOOKING_SELECT} WHERE b.BookingId=@id`, { id });
   res.json(full);
+}));
+
+// Swaps two booked patients' tokens: each takes the other's date, time and token number. Body: { WithBookingId }.
+// Notes stay with the patient; the branch and doctor follow the new session, if it has them (as in a move).
+router.put('/bookings/:id/swap', h(async (req, res) => {
+  const id = Number(req.params.id);
+  const other = Number(req.body?.WithBookingId);
+  if (!other || other === id) throw bad('Select the patient to swap with');
+  const all = await loadDaySchedules();
+  await ensureCheckIn();
+  await withTransaction(async (tx) => {
+    const rows = await query(`SELECT b.BookingId, b.PatientId, p.Name, b.Status, b.CheckInTime, b.TokenNo, b.DoctorTokenNo, ISNULL(b.VisitType, 'Clinic') AS VisitType,
+        CONVERT(CHAR(10), b.ConfirmTime, 23) AS Dt, CONVERT(VARCHAR(8), b.ConfirmTime, 108) AS Tm,
+        CASE WHEN CAST(b.ConfirmTime AS DATE) < CAST(GETDATE() AS DATE) THEN 1 ELSE 0 END AS IsPast,
+        CASE WHEN b.ConfirmTime < ${NOW_MINUTE} THEN 1 ELSE 0 END AS TimePassed
+      FROM Booking b WITH (UPDLOCK, HOLDLOCK) JOIN Patient p ON p.PatientId=b.PatientId WHERE b.BookingId IN (@a, @b)`, { a: id, b: other }, tx);
+    const x = rows.find((r) => r.BookingId === id); const y = rows.find((r) => r.BookingId === other);
+    if (!x || !y) throw bad('Appointment not found', 404);
+    for (const r of [x, y]) {
+      if (r.Status !== 'Confirmed') throw bad(`${r.Name}'s appointment is already ${r.Status}, so it cannot be swapped`);
+      if (r.CheckInTime) throw bad(`${r.Name} has already arrived, so the appointment cannot be swapped`);
+      if (!r.TokenNo) throw bad(`${r.Name} has no booked token to swap`);
+      if (r.IsPast) throw bad(`${r.Name}'s appointment date is over, so it cannot be swapped`);
+      if (r.TimePassed) throw bad(`The time of ${r.Name}'s token ${seenNo(r)} has already passed today, so it cannot be swapped`);
+    }
+    if (x.PatientId === y.PatientId) throw bad('Both appointments are of the same patient');
+    if (x.Dt !== y.Dt) {
+      await oneTokenPerDay(tx, x.PatientId, y.Dt, x.BookingId);
+      await oneTokenPerDay(tx, y.PatientId, x.Dt, y.BookingId);
+    }
+    for (const [to, from] of [[x, y], [y, x]]) {
+      const next = slotOn(all, from.Dt, from.VisitType, from.TokenNo);
+      await query('UPDATE Booking SET ConfirmTime=CAST(@w AS DATETIME), TokenNo=@tn, DoctorTokenNo=@no, VisitType=@vt, BranchId=ISNULL(@br, BranchId), DoctorId=ISNULL(@dr, DoctorId) WHERE BookingId=@id',
+        { w: `${from.Dt} ${from.Tm}`, tn: from.TokenNo, no: seenNo(from), vt: from.VisitType, br: next?.BranchId || null, dr: next?.DoctorId || null, id: to.BookingId }, tx);
+    }
+  });
+  const rows = await query(`${BOOKING_SELECT} WHERE b.BookingId IN (@a, @b)`, { a: id, b: other });
+  res.json({ booking: rows.find((r) => r.BookingId === id), other: rows.find((r) => r.BookingId === other) });
 }));
 
 /* ---------- Follow-up patients ---------- */
@@ -446,9 +561,9 @@ router.get('/follow-ups', h(async (req, res) => {
     JOIN Visit v ON v.VisitId=fu.VisitId
     JOIN Patient p ON p.PatientId=v.PatientId
     LEFT JOIN Employee e ON e.EmployeeId=v.DoctorId
-    WHERE (@f IS NULL OR fu.FollowUpDate >= @f) AND (@t IS NULL OR fu.FollowUpDate <= @t)
+    WHERE ${MINE('v')} AND (@f IS NULL OR fu.FollowUpDate >= @f) AND (@t IS NULL OR fu.FollowUpDate <= @t)
       AND NOT EXISTS (SELECT 1 FROM Visit v2 WHERE v2.PatientId=v.PatientId AND v2.VisitId>v.VisitId)
-    ORDER BY fu.FollowUpDate, p.Name`, { f: nz(from) || null, t: nz(to) || null }));
+    ORDER BY fu.FollowUpDate, p.Name`, { f: nz(from) || null, t: nz(to) || null, doc: docOf(req) }));
 }));
 
 // Move one follow-up date (Follow-up Patients screen). Visit.FollowUpDate keeps the earliest of the visit's dates.
@@ -651,6 +766,7 @@ router.post('/visits', h(async (req, res) => {
   const ad = assessmentData(b.AssessmentData);
   await ensureAssessmentSchema();
   await ensureDraftSchema();
+  const doc = docOf(req); // a doctor's own visit, whatever the page sends
   const out = await withTransaction(async (tx) => {
     if (b.BookingId) {
       const [bk] = await query('SELECT Status FROM Booking WITH (UPDLOCK) WHERE BookingId=@id', { id: Number(b.BookingId) }, tx);
@@ -660,7 +776,7 @@ router.post('/visits', h(async (req, res) => {
     const [v] = await query(`INSERT INTO Visit (BookingId, PatientId, DoctorId, AssessmentNotes, AssessmentData, FollowUpDate, DoctorFee, TreatmentFee, CreatedBy)
       OUTPUT INSERTED.VisitId VALUES (@b, @p, @d, @n, @ad, @fu, @df, @tf, @u)`, {
       ad,
-      b: b.BookingId ? Number(b.BookingId) : null, p: Number(b.PatientId), d: b.DoctorId ? Number(b.DoctorId) : null,
+      b: b.BookingId ? Number(b.BookingId) : null, p: Number(b.PatientId), d: doc || (b.DoctorId ? Number(b.DoctorId) : null),
       n: nz(b.AssessmentNotes), fu: dates[0] || null, df: num(b.DoctorFee), tf: treatmentFee, u: req.user.userName,
     }, tx);
     await saveFollowUps(v.VisitId, dates, tx);
@@ -671,7 +787,7 @@ router.post('/visits', h(async (req, res) => {
         e: nz(t.Exercise), f: num(t.Fee),
       }, tx);
     }
-    if (b.BookingId) await query(`UPDATE Booking SET Status='Examined' WHERE BookingId=@id; DELETE FROM VisitDraft WHERE BookingId=@id`, { id: Number(b.BookingId) }, tx);
+    if (b.BookingId) await query(`UPDATE Booking SET Status='Examined', DoctorId=ISNULL(DoctorId, @doc) WHERE BookingId=@id; DELETE FROM VisitDraft WHERE BookingId=@id`, { id: Number(b.BookingId), doc }, tx);
     return v;
   });
   res.json(out);
@@ -731,7 +847,7 @@ router.get('/visits', h(async (req, res) => {
     LEFT JOIN VitalSign vs ON vs.BookingId=v.BookingId
     LEFT JOIN Employee e ON e.EmployeeId=v.DoctorId
     LEFT JOIN Bill bl ON bl.VisitId=v.VisitId
-    WHERE v.PatientId=@p ORDER BY v.VisitDate DESC`, { p: Number(patientId) });
+    WHERE v.PatientId=@p AND ${MINE('v')} ORDER BY v.VisitDate DESC`, { p: Number(patientId), doc: docOf(req) });
   const items = visits.length ? await query(`SELECT vt.* FROM VisitTreatment vt
     JOIN Visit v ON v.VisitId=vt.VisitId WHERE v.PatientId=@p`, { p: Number(patientId) }) : [];
   const fus = await followUpsOf(visits.map((v) => v.VisitId));
@@ -748,11 +864,11 @@ router.get('/patient-history', h(async (req, res) => {
   res.json(await query(`
     SELECT TOP 500 p.PatientId, p.PatientCode, p.Name, p.Age, p.Gender, p.MobileNo, b.BranchName, v.VisitCount, v.LastVisit
     FROM Patient p
-    JOIN (SELECT PatientId, COUNT(*) AS VisitCount, MAX(VisitDate) AS LastVisit FROM Visit GROUP BY PatientId) v ON v.PatientId=p.PatientId
+    JOIN (SELECT PatientId, COUNT(*) AS VisitCount, MAX(VisitDate) AS LastVisit FROM Visit vm WHERE ${MINE('vm')} GROUP BY PatientId) v ON v.PatientId=p.PatientId
     LEFT JOIN Branch b ON b.BranchId=p.BranchId
     WHERE p.IsActive=1
       AND (@s='' OR p.Name LIKE '%'+@s+'%' OR p.MobileNo LIKE '%'+@s+'%' OR p.PatientCode LIKE '%'+@s+'%')
-    ORDER BY v.LastVisit DESC, p.PatientId DESC`, { s: String(req.query.search || '').trim() }));
+    ORDER BY v.LastVisit DESC, p.PatientId DESC`, { s: String(req.query.search || '').trim(), doc: docOf(req) }));
 }));
 
 /* ---------- Billing ---------- */
@@ -765,9 +881,9 @@ router.get('/billing/pending', h(async (req, res) => {
            p.MobileNo, e.Name AS DoctorName
     FROM Visit v JOIN Patient p ON p.PatientId=v.PatientId
     LEFT JOIN Employee e ON e.EmployeeId=v.DoctorId
-    WHERE v.IsBilled=0 AND (@f IS NULL OR CAST(v.VisitDate AS DATE) >= @f) AND (@t IS NULL OR CAST(v.VisitDate AS DATE) <= @t)
+    WHERE v.IsBilled=0 AND ${MINE('v')} AND (@f IS NULL OR CAST(v.VisitDate AS DATE) >= @f) AND (@t IS NULL OR CAST(v.VisitDate AS DATE) <= @t)
       AND (@s='' OR p.Name LIKE '%'+@s+'%' OR p.MobileNo LIKE '%'+@s+'%' OR p.PatientCode LIKE '%'+@s+'%')
-    ORDER BY v.VisitDate DESC`, { f: nz(from) || null, t: nz(to) || null, s: String(search).trim() }));
+    ORDER BY v.VisitDate DESC`, { f: nz(from) || null, t: nz(to) || null, s: String(search).trim(), doc: docOf(req) }));
 }));
 
 router.post('/bills', h(async (req, res) => {
@@ -801,9 +917,9 @@ router.get('/bills', h(async (req, res) => {
   res.json(await query(`
     SELECT bl.*, p.PatientCode, p.Name AS PatientName, p.MobileNo
     FROM Bill bl JOIN Patient p ON p.PatientId=bl.PatientId
-    WHERE (@f IS NULL OR CAST(bl.BillDate AS DATE) >= @f) AND (@t IS NULL OR CAST(bl.BillDate AS DATE) <= @t)
+    WHERE ${BILL_SEEN('bl')} AND (@f IS NULL OR CAST(bl.BillDate AS DATE) >= @f) AND (@t IS NULL OR CAST(bl.BillDate AS DATE) <= @t)
       AND (@s='' OR p.Name LIKE '%'+@s+'%' OR p.MobileNo LIKE '%'+@s+'%' OR p.PatientCode LIKE '%'+@s+'%' OR bl.BillNo LIKE '%'+@s+'%')
-    ORDER BY bl.BillId DESC`, { f: nz(from) || null, t: nz(to) || null, s: String(search).trim() }));
+    ORDER BY bl.BillId DESC`, { f: nz(from) || null, t: nz(to) || null, s: String(search).trim(), doc: docOf(req) }));
 }));
 
 router.get('/bills/:id', h(async (req, res) => {
@@ -813,26 +929,27 @@ router.get('/bills/:id', h(async (req, res) => {
 }));
 
 /* ---------- Dashboard ---------- */
-// Revenue is sent only to people who can open Patient Bill (NULL for everyone else).
+// Revenue is sent only to people who can open Patient Bill (NULL for everyone else). A doctor's figures are their own,
+// except the patient counts: patients are common to everyone.
 router.get('/dashboard', h(async (req, res) => {
   const [r] = await query(`
     DECLARE @today DATE = CAST(GETDATE() AS DATE);
     DECLARE @month DATE = DATEADD(DAY, 1 - DAY(@today), @today);
     DECLARE @money BIT = CASE WHEN @role = 'Admin' OR EXISTS (SELECT 1 FROM MenuAccess WHERE UserId=@uid AND ScreenKey='billing') THEN 1 ELSE 0 END;
     SELECT
-      (SELECT COUNT(*) FROM Patient WHERE IsActive=1) AS TotalPatients,
-      (SELECT COUNT(*) FROM Patient WHERE IsActive=1 AND CAST(CreatedAt AS DATE)=@today) AS NewPatients,
-      (SELECT COUNT(*) FROM Booking WHERE CAST(ConfirmTime AS DATE)=@today AND Status<>'Cancelled') AS TodayConfirmed,
-      (SELECT COUNT(*) FROM Booking WHERE CAST(ConfirmTime AS DATE)=@today AND Status='Confirmed') AS Waiting,
-      (SELECT COUNT(*) FROM Visit WHERE CAST(VisitDate AS DATE)=@today) AS Examined,
-      (SELECT COUNT(*) FROM VisitFollowUp f JOIN Visit v ON v.VisitId=f.VisitId WHERE f.FollowUpDate=@today
+      (SELECT COUNT(*) FROM Patient p WHERE IsActive=1) AS TotalPatients,
+      (SELECT COUNT(*) FROM Patient p WHERE IsActive=1 AND CAST(CreatedAt AS DATE)=@today) AS NewPatients,
+      (SELECT COUNT(*) FROM Booking b WHERE CAST(ConfirmTime AS DATE)=@today AND Status<>'Cancelled' AND ${MINE('b')}) AS TodayConfirmed,
+      (SELECT COUNT(*) FROM Booking b WHERE CAST(ConfirmTime AS DATE)=@today AND Status='Confirmed' AND ${MINE('b')}) AS Waiting,
+      (SELECT COUNT(*) FROM Visit v WHERE CAST(VisitDate AS DATE)=@today AND ${MINE('v')}) AS Examined,
+      (SELECT COUNT(*) FROM VisitFollowUp f JOIN Visit v ON v.VisitId=f.VisitId WHERE f.FollowUpDate=@today AND ${MINE('v')}
          AND NOT EXISTS (SELECT 1 FROM Visit v2 WHERE v2.PatientId=v.PatientId AND v2.VisitId>v.VisitId)) AS FollowUpsToday,
       (SELECT COUNT(*) FROM Employee WHERE IsActive=1) AS TotalStaff,
       (SELECT COUNT(*) FROM AppUser WHERE IsActive=1) AS TotalUsers,
-      CASE WHEN @money=1 THEN (SELECT ISNULL(SUM(NetAmount),0) FROM Bill WHERE CAST(BillDate AS DATE)=@today) END AS TodayCollection,
-      CASE WHEN @money=1 THEN (SELECT ISNULL(SUM(NetAmount),0) FROM Bill WHERE BillDate >= @month AND BillDate < DATEADD(MONTH, 1, @month)) END AS MonthCollection,
-      (SELECT COUNT(*) FROM Visit WHERE IsBilled=0) AS PendingBills`,
-  { uid: Number(req.user.id), role: String(req.user.role || '') });
+      CASE WHEN @money=1 THEN (SELECT ISNULL(SUM(NetAmount),0) FROM Bill bl WHERE CAST(BillDate AS DATE)=@today AND ${BILL_SEEN('bl')}) END AS TodayCollection,
+      CASE WHEN @money=1 THEN (SELECT ISNULL(SUM(NetAmount),0) FROM Bill bl WHERE BillDate >= @month AND BillDate < DATEADD(MONTH, 1, @month) AND ${BILL_SEEN('bl')}) END AS MonthCollection,
+      (SELECT COUNT(*) FROM Visit v WHERE IsBilled=0 AND ${MINE('v')}) AS PendingBills`,
+  { uid: Number(req.user.id), role: String(req.user.role || ''), doc: docOf(req) });
   res.json(r);
 }));
 

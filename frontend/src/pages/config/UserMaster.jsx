@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Save, Pencil, RotateCcw } from 'lucide-react';
 import api, { errMsg } from '../../lib/api';
-import { Badge, Button, Card, Field, Input, PageHeader, Select, Table, useToast } from '../../components/ui';
+import { Badge, Button, Card, Field, Input, PageHeader, Select, Table, useToast, PhoneRow } from '../../components/ui';
 
 const ROLES = ['Admin', 'Doctor', 'Reception'];
 const blank = { UserName: '', FullName: '', Password: '', Role: 'Reception', IsActive: true };
@@ -51,12 +51,12 @@ export default function UserMaster() {
 
   return (
     <div className="fit w-full">
-      <PageHeader title="User Accounts" subtitle="Admin users see every screen. Other users see only the screens given in Access Permissions." />
+      <PageHeader title="User Accounts" subtitle="Admin users see every screen. Other users see only the screens given in Access Permissions, and a Doctor only their own bookings, visits and bills." />
       <Card className="mb-3 !pb-4" title={f.UserId ? `Edit ${f.UserName}` : 'New User'}>
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
           <Field label="Role"><Select value={f.Role} onChange={setRole}>{ROLES.map((r) => <option key={r}>{r}</option>)}</Select></Field>
           <div>
-            <Field label="Full Name">
+            <Field label="Full Name" required={f.Role === 'Doctor'}>
               <Select value={f.FullName || ''} onChange={(e) => setF({ ...f, ...withName(e.target.value) })} disabled={!staff}>
                 <option value="">{staff ? '— Select —' : 'Loading…'}</option>
                 {names.map((n) => <option key={n}>{n}</option>)}
@@ -83,7 +83,11 @@ export default function UserMaster() {
           <Button icon={Save} loading={busy} onClick={save}>Save</Button>
         </div>
       </Card>
-        <Table keyField="UserId" rows={rows} columns={[
+        <Table keyField="UserId" rows={rows} phone={(r) => (
+          <PhoneRow title={r.FullName || r.UserName} lines={[[`User name ${r.UserName}`, r.Role]]}
+            badge={r.IsActive ? <Badge color="green">Active</Badge> : <Badge color="red">Inactive</Badge>}
+            actions={<Button size="sm" variant="ghost" icon={Pencil} aria-label={`Edit ${r.UserName}`} onClick={() => { setF({ ...r, Password: '' }); document.querySelector('main')?.scrollTo({ top: 0 }); }} />} />
+        )} columns={[
           { label: 'User Name', key: 'UserName' },
           { label: 'Full Name', key: 'FullName' },
           { label: 'Role', render: (r) => <Badge color={r.Role === 'Admin' ? 'teal' : 'slate'}>{r.Role}</Badge> },

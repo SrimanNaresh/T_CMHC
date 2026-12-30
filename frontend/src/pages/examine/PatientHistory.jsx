@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { ArrowLeft, History, X } from 'lucide-react';
 import api, { errMsg } from '../../lib/api';
+import { useAuth } from '../../lib/auth';
 import { fDate } from '../../lib/fmt';
 import { Files } from '../../components/PatientFiles';
 import { Button, Field, Input, PageHeader, Spinner, Table, useToast } from '../../components/ui';
@@ -12,6 +13,7 @@ const ageGender = (p) => [p.Age, p.Gender].filter((v) => v !== null && v !== und
 // One patient: every completed visit, newest first, and all uploaded documents.
 function OnePatient({ id, onBack }) {
   const toast = useToast();
+  const { user } = useAuth();
   const [patient, setPatient] = useState(null);
   const [visits, setVisits] = useState(null); // null = loading
   const [tab, setTab] = useState('visits');
@@ -56,7 +58,7 @@ function OnePatient({ id, onBack }) {
       <div className="fit-box !flex-1 overflow-hidden rounded-2xl border border-ink-100 bg-white shadow-card">
         <div role="tabpanel" className="fit-scroll flex-1 p-3 sm:p-4">
           {tab === 'files' ? <Files id={id} /> : visits.length === 0
-            ? <p className="py-10 text-center text-13 text-ink-500">No completed visits for this patient yet.</p>
+            ? <p className="py-10 text-center text-13 text-ink-500">{user?.role === 'Doctor' ? 'You have no completed visits with this patient yet.' : 'No completed visits for this patient yet.'}</p>
             : <ul className="space-y-2">{visits.map((v, i) => <PastVisit key={`${v.VisitId}-${all}`} v={v} startOpen={all ?? i === 0} />)}</ul>}
         </div>
       </div>

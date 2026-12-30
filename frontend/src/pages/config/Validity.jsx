@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { Save, Pencil, Trash2, RotateCcw } from 'lucide-react';
 import api, { errMsg } from '../../lib/api';
 import { fDate, isoDate, today, addDays } from '../../lib/fmt';
-import { Badge, Button, Card, Field, Input, PageHeader, Select, Table, Textarea, useToast } from '../../components/ui';
+import { Badge, Button, Card, Field, Input, PageHeader, Select, Table, Textarea, useToast, PhoneRow } from '../../components/ui';
 
 const PLANS = { Monthly: 30, Quarterly: 90, 'Half Yearly': 182, Annual: 365, Trial: 15 };
 const blank = () => ({ PlanName: 'Annual', StartDate: today(), EndDate: addDays(today(), 365), Notes: '' });
@@ -25,6 +25,14 @@ export default function Validity() {
     try { await api.delete(`/validity/${r.ValidityId}`); load(); } catch (e) { toast(errMsg(e), 'error'); }
   };
 
+  const status = (r) => (r.DaysLeft < 0 ? <Badge color="red">Expired</Badge>
+            : isoDate(r.StartDate) > today() ? <Badge color="blue">Upcoming</Badge>
+              : <Badge color={r.DaysLeft <= 15 ? 'amber' : 'green'}>{r.DaysLeft} days left</Badge>);
+  const actions = (r) => (
+            <div className="flex justify-end gap-1">
+              <Button size="sm" variant="ghost" icon={Pencil} onClick={() => setF({ ...r, StartDate: isoDate(r.StartDate), EndDate: isoDate(r.EndDate) })} />
+              <Button size="sm" variant="ghost" icon={Trash2} onClick={() => del(r)} />
+            </div>);
   return (
     <div className="fit w-full">
       <PageHeader title="Subscription" subtitle="Software subscription period. When it ends, only Admin users can log in." />
@@ -45,19 +53,15 @@ export default function Validity() {
           <Button icon={Save} loading={busy} onClick={save}>Save</Button>
         </div>
       </Card>
-        <Table keyField="ValidityId" rows={rows} columns={[
+        <Table keyField="ValidityId" rows={rows} phone={(r) => (
+          <PhoneRow title={r.PlanName} badge={status(r)} actions={actions(r)} lines={[[`${fDate(r.StartDate)} to ${fDate(r.EndDate)}`], [r.Notes]]} />
+        )} columns={[
           { label: 'Plan', key: 'PlanName' },
           { label: 'Start Date', render: (r) => fDate(r.StartDate) },
           { label: 'End Date', render: (r) => fDate(r.EndDate) },
-          { label: 'Status', render: (r) => (r.DaysLeft < 0 ? <Badge color="red">Expired</Badge>
-            : isoDate(r.StartDate) > today() ? <Badge color="blue">Upcoming</Badge>
-              : <Badge color={r.DaysLeft <= 15 ? 'amber' : 'green'}>{r.DaysLeft} days left</Badge>) },
+          { label: 'Status', render: status },
           { label: 'Notes', key: 'Notes' },
-          { label: '', className: 'text-right', render: (r) => (
-            <div className="flex justify-end gap-1">
-              <Button size="sm" variant="ghost" icon={Pencil} onClick={() => setF({ ...r, StartDate: isoDate(r.StartDate), EndDate: isoDate(r.EndDate) })} />
-              <Button size="sm" variant="ghost" icon={Trash2} onClick={() => del(r)} />
-            </div>) },
+          { label: '', className: 'text-right', render: actions },
         ]} />
     </div>
   );

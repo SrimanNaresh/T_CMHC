@@ -4,7 +4,7 @@ import api, { errMsg } from '../../lib/api';
 import { fDate, fTime, today } from '../../lib/fmt';
 import { vitalSummary } from '../../lib/vitals';
 import VitalsModal from '../../components/VitalsModal';
-import { Badge, Button, Field, Input, PageHeader, Select, Table, useToast } from '../../components/ui';
+import { Badge, Button, Field, Input, PageHeader, Select, Table, useToast, PhoneRow } from '../../components/ui';
 
 // The day's arrived patients: take or correct the vital signs of each visit.
 export default function VitalSigns() {
@@ -28,6 +28,9 @@ export default function VitalSigns() {
     && (!term || [r.PatientName, r.PatientCode, r.MobileNo].some((v) => String(v || '').toLowerCase().includes(term))));
   const taken = all.filter((r) => r.VitalId).length;
 
+  const actions = (r) => (r.VitalId
+            ? <Button size="sm" variant="secondary" icon={Pencil} onClick={() => setOpenId(r.BookingId)}>Edit</Button>
+            : <Button size="sm" icon={HeartPulse} onClick={() => setOpenId(r.BookingId)}>Take vitals</Button>);
   return (
     <div className="fit">
       <PageHeader title="Vital Signs" subtitle={`${all.length} arrived · ${taken} taken · ${all.length - taken} pending`}
@@ -41,15 +44,17 @@ export default function VitalSigns() {
             <Field label="Search"><Input placeholder="Name, mobile or Patient ID" value={text} onChange={(e) => setText(e.target.value)} /></Field>
           </div>
         )}
+        phone={(r) => (
+          <PhoneRow token={r.VisitTokenNo} title={r.PatientName} badge={r.VitalId ? <Badge color="green">Taken</Badge> : <Badge color="amber">Pending</Badge>} actions={actions(r)}
+            lines={[[r.PatientCode, r.Age, r.Gender], [`Arrived ${fTime(r.CheckInTime || r.ConfirmTime)}`], [r.VitalId && (vitalSummary(r) || 'Comments only')]]} />
+        )}
         columns={[
           { label: 'Token No', sort: (r) => r.VisitTokenNo, render: (r) => (r.VisitTokenNo ? <span className="grid h-7 w-7 place-items-center rounded-full bg-brand-100 text-xs font-semibold text-brand-700">{r.VisitTokenNo}</span> : <span className="text-ink-300">—</span>) },
           { label: 'Patient Name', sort: (r) => r.PatientName, render: (r) => <div><div className="font-medium">{r.PatientName}</div><div className="font-mono text-xs text-ink-400">{r.PatientCode}</div></div> },
           { label: 'Age / Gender', render: (r) => [r.Age, r.Gender].filter((v) => v !== null && v !== '').join(' / ') || <span className="text-ink-300">—</span> },
           { label: 'Arrived', sort: (r) => r.CheckInTime || r.ConfirmTime, render: (r) => fTime(r.CheckInTime || r.ConfirmTime) },
           { label: 'Vital Signs', render: (r) => (r.VitalId ? <span className="block min-w-[15rem] text-13">{vitalSummary(r) || 'Comments only'}</span> : <Badge color="amber">Pending</Badge>) },
-          { label: '', className: 'text-right whitespace-nowrap', render: (r) => (r.VitalId
-            ? <Button size="sm" variant="secondary" icon={Pencil} onClick={() => setOpenId(r.BookingId)}>Edit</Button>
-            : <Button size="sm" icon={HeartPulse} onClick={() => setOpenId(r.BookingId)}>Take vitals</Button>) },
+          { label: '', className: 'text-right whitespace-nowrap', render: actions },
         ]} />
       <VitalsModal bookingId={openId} onClose={() => setOpenId(null)} onSaved={(row) => setAll((l) => l.map((x) => (x.BookingId === row.BookingId ? row : x)))} />
     </div>

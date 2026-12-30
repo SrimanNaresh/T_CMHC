@@ -1,6 +1,7 @@
 // Configuration: Clinic Master, Validity, User Master, Menu Access
 import { Router } from 'express';
 import { query, h, bad, nz, withTransaction } from '../db/query.js';
+import { ensureUserLink } from '../middleware/scope.js';
 import { hashPassword } from '../utils/password.js';
 import { waNumber, ensureSenderCols } from './whatsapp.js';
 import { logout as unlinkWhatsApp } from '../services/whatsapp.js';
@@ -104,17 +105,27 @@ router.post('/users', h(async (req, res) => {
   const p = { u: b.UserName.trim(), f: nz(b.FullName), r: b.Role || 'Reception', a: b.IsActive === false ? 0 : 1 };
   const dup = await query('SELECT UserId FROM AppUser WHERE UserName=@u AND UserId<>@id', { u: p.u, id: b.UserId || 0 });
   if (dup.length) throw bad('User Name already exists');
+  // A Doctor sign-in sees that doctor's own records, so it must belong to one doctor in Staff Registration.
+  await ensureUserLink();
+  p.e = null;
+  if (p.r === 'Doctor') {
+    const [cur] = await query("SELECT EmployeeId, FullName FROM AppUser WHERE UserId=@id AND Role='Doctor'", { id: Number(b.UserId) || 0 });
+    const found = await query("SELECT EmployeeId FROM Employee WHERE EmpType='Doctor' AND IsActive=1 AND Name=@f", { f: p.f || '' });
+    if (cur?.EmployeeId && cur.FullName === p.f) p.e = cur.EmployeeId; // name not changed: same doctor
+    else if (found.length === 1) p.e = found[0].EmployeeId;
+    else throw bad(found.length ? `${found.length} doctors are named ${p.f}. Give them different names in Staff Registration first.` : 'Select the doctor in Full Name');
+  }
   if (b.UserId) {
     if (Number(b.UserId) === Number(req.user.id) && (p.a === 0 || p.r !== 'Admin')) {
       throw bad('You cannot deactivate or demote your own account');
     }
-    await query('UPDATE AppUser SET UserName=@u, FullName=@f, Role=@r, IsActive=@a WHERE UserId=@id', { ...p, id: b.UserId });
+    await query('UPDATE AppUser SET UserName=@u, FullName=@f, Role=@r, IsActive=@a, EmployeeId=@e WHERE UserId=@id', { ...p, id: b.UserId });
     if (b.Password) {
       await query('UPDATE AppUser SET PasswordHash=@hsh WHERE UserId=@id', { hsh: hashPassword(b.Password), id: b.UserId });
     }
   } else {
     if (!b.Password) throw bad('Password is required');
-    await query('INSERT INTO AppUser (UserName, FullName, PasswordHash, Role, IsActive) VALUES (@u,@f,@hsh,@r,@a)',
+    await query('INSERT INTO AppUser (UserName, FullName, PasswordHash, Role, IsActive, EmployeeId) VALUES (@u,@f,@hsh,@r,@a,@e)',
       { ...p, hsh: hashPassword(b.Password) });
   }
   res.json({ ok: true });

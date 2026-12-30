@@ -6,6 +6,7 @@ import api, { errMsg } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { MENU, TONES, canSee } from '../lib/menu';
 import { fDate, fTime, today } from '../lib/fmt';
+import { bookedNo } from '../lib/sessions';
 import { useToast } from './ui';
 
 // Where a patient is in today's visit, in order. k = the screen that handles that step.
@@ -24,7 +25,7 @@ const stageOf = (b) => {
 };
 const ABOUT = {
   patientRegistration: 'Register a patient', patientList: 'All registered patients', employee: 'Doctors and clinic staff',
-  tokenGeneration: 'Set token days and timings', booking: 'Book a token in advance', confirmPatient: 'Mark patients as arrived',
+  tokenGeneration: 'Set token days and timings', booking: 'Book a token in advance', swapAppointment: 'Change a date or token', confirmPatient: 'Mark patients as arrived',
   vitals: 'BP, pulse, weight and more', followUp: 'Patients due to come back', examine: 'Consult and prescribe',
   patientHistory: 'Past visits of a patient', billing: 'Bills and receipts', courier: 'Medicine parcels',
   clinic: 'Name, logo and WhatsApp', validity: 'Plan and expiry date', users: 'Manage login accounts', menuAccess: 'Grant screen permissions',
@@ -182,7 +183,7 @@ export function BookingDetails({ inRange, day, range, setRange }) {
         : (
           <ul className="divide-y divide-ink-100">
             {inRange[range].map((r) => (
-              <PatientRow key={r.BookingId} r={r} no={r.TokenNo} noTitle="B-Token" when={range === 'week' ? `${fDate(r.day)} · ${fTime(r.ConfirmTime)}` : fTime(r.ConfirmTime)}
+              <PatientRow key={r.BookingId} r={r} no={bookedNo(r)} noTitle="B-Token" when={range === 'week' ? `${fDate(r.day)} · ${fTime(r.ConfirmTime)}` : fTime(r.ConfirmTime)}
                 extra={[r.BranchName, r.DoctorName].filter(Boolean).join(' · ')}
                 badge={r.day === day ? <StageChip s={r.stage} /> : <span className={`${chip} bg-sky-50 text-sky-700`}>Booked</span>}
                 to={r.day === day ? stageLink(r.stage, see) : see('booking') ? '/booking/book' : null} />

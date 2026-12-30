@@ -8,6 +8,7 @@ import { canSee } from '../../lib/menu';
 import ConfirmForm, { waResult } from '../../components/ConfirmForm';
 import { WhatsAppIcon } from '../../lib/whatsapp';
 import VitalsModal from '../../components/VitalsModal';
+import { bookedNo } from '../../lib/sessions';
 import { Badge, Button, Card, Field, Input, PageHeader, Table, useToast } from '../../components/ui';
 
 // Badge colour of each visit type.
@@ -99,7 +100,7 @@ export default function ConfirmPatient() {
       ['Patient ID', <span className="font-mono text-brand-700">{r.PatientCode}</span>],
       ['Appointment', r.BookingId && fDate(r.ApptTime)],
       ['Time', r.BookingId && fTime(r.ApptTime)],
-      ['B-Token', r.TokenNo],
+      ['B-Token', bookedNo(r)],
       ['Confirmed', status],
       ['Vital Signs', r.CheckInTime && (r.VitalId ? 'Taken' : 'Pending')],
       ['Age', r.Age],
@@ -234,8 +235,8 @@ export default function ConfirmPatient() {
               { label: 'Mobile No', key: 'MobileNo' },
               { label: 'Age', key: 'Age' },
               { label: 'Appointment Date', render: (r) => (r.BookingId ? <span className="font-medium">{fDate(r.ApptTime)}</span> : <span className="text-ink-300">—</span>) },
-              { label: 'Time', render: (r) => (r.BookingId ? fTime(r.ApptTime) : <span className="text-ink-300">—</span>) },
-              { label: 'B-Token', render: (r) => (r.TokenNo ? <span className="font-medium" title="Token booked in advance">{r.TokenNo}</span> : <span className="text-ink-300">—</span>) },
+              { label: 'Time', render: (r) => (r.BookingId ? <span className="whitespace-nowrap">{fTime(r.ApptTime)}</span> : <span className="text-ink-300">—</span>) },
+              { label: 'B-Token', render: (r) => (r.TokenNo ? <span className="font-medium" title="Token booked in advance">{bookedNo(r)}</span> : <span className="text-ink-300">—</span>) },
               { label: 'Token No', render: (r) => (r.VisitTokenNo
                 ? <span className="grid h-7 w-7 place-items-center rounded-full bg-brand-100 text-xs font-semibold text-brand-700">{r.VisitTokenNo}</span>
                 : <span className="text-ink-300" title={r.BookingId && !r.CheckInTime ? 'Given when the patient is confirmed' : undefined}>—</span>) },
