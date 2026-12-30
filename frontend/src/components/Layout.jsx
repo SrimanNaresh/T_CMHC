@@ -3,9 +3,11 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
-import { ChevronDown, ChevronRight, LogOut, AlertTriangle, LayoutGrid, X, LayoutDashboard, Menu, Search } from 'lucide-react';
+import { ChevronDown, ChevronRight, LogOut, AlertTriangle, LayoutGrid, X, LayoutDashboard, Menu, Mic, Search, Square } from 'lucide-react';
 import { useAuth } from '../lib/auth';
-import { MENU, TONES, canSee } from '../lib/menu';
+import { DASHBOARD, MENU, TONES, canSee } from '../lib/menu';
+import { canSpeak, useSpeech } from '../lib/speech';
+import { useToast } from './ui';
 
 // The page you are on, in the top menu and the left menu alike.
 const ACTIVE = 'bg-gradient-to-r from-brand-600 to-teal-600 text-white shadow-[0_4px_12px_-4px_rgba(31,59,176,0.55)]';
@@ -236,10 +238,22 @@ function SideNav() {
 }
 
 /* ---------- Phone / tablet: Menu button bottom-right, opening every screen, with section filters on the right ---------- */
-function MenuRow({ item, tone, query, n }) {
+// What was typed or said, against "Section Screen name". Spaces and hyphens do not matter ("check in" finds
+// Check-in), nor does the order of the words.
+const HOME = { group: 'Home', tone: 'brand', items: [DASHBOARD] };
+const plain = (t) => t.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+const joined = (t) => plain(t).replace(/ /g, '');
+const matches = (text, q) => joined(text).includes(joined(q)) || plain(q).split(' ').every((w) => joined(text).includes(w));
+// Speech: drop the words around the name ("open the booking screen") and fix a name the service mishears.
+const spoken = (t) => {
+  const said = plain(t).replace(/\b(career|carrier)\b/g, 'courier');
+  return said.replace(/\b(please|open|show|find|search|go to|the|me|for|screens?|menu|page)\b/g, ' ').replace(/ +/g, ' ').trim() || said;
+};
+
+function MenuRow({ item, tone, query, n, onNavigate }) {
   const Icon = item.icon;
   return (
-    <NavLink to={item.path} style={{ animationDelay: `${n * 30}ms` }}
+    <NavLink to={item.path} onClick={onNavigate} style={{ animationDelay: `${n * 30}ms` }}
       className={({ isActive }) => `menu-item-in flex min-w-0 items-center gap-2.5 rounded-xl px-2 py-1.5 transition-colors ${isActive ? 'bg-brand-50 text-brand-700' : 'text-ink-800 hover:bg-ink-50 active:bg-ink-100'}`}>
       {({ isActive }) => (<>
         <span className={`grid h-8 w-8 shrink-0 place-items-center rounded-lg ${tone.chip}`}><Icon size={16} /></span>
@@ -258,20 +272,37 @@ function MobileMenu() {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [section, setSection] = useState(null); // the section picked on the right; null = all of them
+  // Voice search: the list filters while you speak and listening ends after one phrase.
+  const toast = useToast();
+  const muted = useRef(true); // typing, clearing or closing the menu drops speech that is still on its way
+  const speech = useSpeech({
+    lang: 'en-IN', // the screen names are in English
+    onProblem: (m) => { if (!muted.current) toast(m, 'error'); },
+    onText: (said) => {
+      if (muted.current) return;
+      muted.current = true;
+      setQuery(spoken(said));
+      speech.stop();
+    },
+  });
+  const speak = () => { muted.current = false; setQuery(''); speech.start(); };
+  const type = (text) => { muted.current = true; speech.stop(); setQuery(text); };
+  const hearing = speech.listening && !muted.current;
+  const text = hearing ? spoken(speech.heard) : query;
   useEffect(() => setOpen(false), [pathname]);
   useEffect(() => {
-    if (!open) { setQuery(''); setSection(null); return undefined; }
+    if (!open) { type(''); setSection(null); return undefined; }
     const esc = (e) => { if (e.key === 'Escape') setOpen(false); };
     document.addEventListener('keydown', esc);
     return () => document.removeEventListener('keydown', esc);
   }, [open]);
-  const q = query.trim().toLowerCase();
+  const q = text.trim().toLowerCase();
   // Every section shows until one is picked; search looks through them all, by screen name or section name.
-  const shown = menu
+  const shown = (q ? [HOME, ...menu] : menu)
     .filter((g) => q || !section || g.group === section)
-    .map((g) => ({ ...g, items: q ? g.items.filter((i) => `${g.group} ${i.label}`.toLowerCase().includes(q)) : g.items }))
+    .map((g) => ({ ...g, items: q ? g.items.filter((i) => matches(`${g.group} ${i.label}`, q)) : g.items }))
     .filter((g) => g.items.length);
-  const pickSection = (name) => { setQuery(''); setSection(name === section ? null : name); };
+  const pickSection = (name) => { type(''); setSection(name === section ? null : name); };
   const openFirst = (e) => {
     if (e.key !== 'Enter' || !q || !shown.length) return;
     setOpen(false);
@@ -306,14 +337,14 @@ function MobileMenu() {
                     <h3 className={`sticky top-0 z-10 flex items-center gap-2 bg-white px-2 pb-1 pt-2 text-12 font-bold ${TONES[g.tone].text}`}>
                       {g.group}<span className="h-px flex-1 bg-ink-100" />
                     </h3>
-                    {g.items.map((i, n) => <MenuRow key={i.key} item={i} tone={TONES[g.tone]} query={q} n={n} />)}
+                    {g.items.map((i, n) => <MenuRow key={i.key} item={i} tone={TONES[g.tone]} query={q} n={n} onNavigate={() => setOpen(false)} />)}
                   </section>
                 ))}
                 {shown.length === 0 && (
                   <div className="flex flex-col items-center px-4 py-8 text-center">
                     <Search size={20} className="mb-2 text-ink-300" />
                     <p className="text-13 font-medium text-ink-600">No screens match your search</p>
-                    <button type="button" onClick={() => setQuery('')} className="mt-2 text-12 font-semibold text-brand-700">Clear search</button>
+                    <button type="button" onClick={() => type('')} className="mt-2 text-12 font-semibold text-brand-700">Clear search</button>
                   </div>
                 )}
               </div>
@@ -330,16 +361,23 @@ function MobileMenu() {
                 })}
               </div>
             </div>
-            {/* Search at the bottom, within thumb reach. */}
+            {/* Search at the bottom, within thumb reach: type, or tap the microphone and say a screen name. */}
             <div className="shrink-0 border-t border-ink-100 bg-ink-50/70 p-2">
               <div className="relative">
                 <Search size={15} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-ink-400" />
                 {/* 16px text so phones don't zoom in when the box is tapped. */}
-                <input value={query} onChange={(e) => setQuery(e.target.value)} onKeyDown={openFirst} placeholder="Search screens" aria-label="Search screens"
+                <input value={text} onChange={(e) => type(e.target.value)} onKeyDown={openFirst} placeholder={hearing ? 'Listening… say a screen' : 'Search screens'} aria-label="Search screens"
                   enterKeyHint="go" style={{ fontSize: 16, lineHeight: '20px' }}
-                  className="h-9 w-full rounded-full border border-ink-200 bg-white py-0 pl-9 pr-9 text-ink-800 placeholder-ink-400 outline-none transition-colors focus:border-brand-400 focus:ring-2 focus:ring-brand-100/70" />
-                {query && (
-                  <button type="button" onClick={() => setQuery('')} aria-label="Clear search" className="absolute right-2 top-1/2 -translate-y-1/2 rounded-full p-1 text-ink-400 hover:text-ink-700"><X size={14} /></button>
+                  className={`h-10 w-full rounded-full border bg-white py-0 pl-9 text-ink-800 outline-none transition-colors ${canSpeak ? 'pr-[4.4rem]' : 'pr-9'} ${hearing ? 'border-red-300 placeholder-red-600 ring-2 ring-red-100' : 'border-ink-200 placeholder-ink-400 focus:border-brand-400 focus:ring-2 focus:ring-brand-100/70'}`} />
+                {text && !hearing && (
+                  <button type="button" onClick={() => type('')} aria-label="Clear search" className={`absolute ${canSpeak ? 'right-10' : 'right-2'} top-1/2 -translate-y-1/2 rounded-full p-1 text-ink-400 hover:text-ink-700`}><X size={14} /></button>
+                )}
+                {canSpeak && (
+                  <button type="button" onClick={hearing ? speech.stop : speak} aria-pressed={hearing} aria-label={hearing ? 'Stop listening' : 'Search by voice'}
+                    className={`absolute right-1 top-1/2 grid h-8 w-8 -translate-y-1/2 place-items-center rounded-full text-white transition-colors ${hearing ? 'bg-red-600' : 'bg-brand-gradient'}`}>
+                    {hearing && <span aria-hidden="true" className="absolute inset-0 rounded-full bg-red-500 motion-safe:animate-ping" style={{ opacity: 0.35 }} />}
+                    {hearing ? <Square size={12} fill="currentColor" className="relative" /> : <Mic size={16} />}
+                  </button>
                 )}
               </div>
             </div>

@@ -214,6 +214,10 @@ BEGIN
   IF @pk2 IS NOT NULL EXEC('ALTER TABLE TokenDaySchedule DROP CONSTRAINT ' + @pk2);
   EXEC('ALTER TABLE TokenDaySchedule ADD CONSTRAINT PK_TokenDaySchedule PRIMARY KEY (DayName, VisitType, Session)');
 END`;
+// The branch the doctor sits at in that session (NULL = any branch).
+const SESSION_BRANCH_SQL = `
+IF COL_LENGTH('TokenDaySchedule', 'BranchId') IS NULL
+ALTER TABLE TokenDaySchedule ADD BranchId INT NULL CONSTRAINT FK_TokenDaySchedule_Branch REFERENCES Branch(BranchId);`;
 async function createDaySchedule() {
   const [r] = await query(DAY_SCHEDULE_SQL);
   if (r?.Created) {
@@ -226,6 +230,8 @@ async function createDaySchedule() {
   }
   await query(VISIT_TYPE_SQL);
   await query(SESSION_SQL);
+  await ensureBranchSchema();
+  await query(SESSION_BRANCH_SQL);
 }
 let dayScheduleReady = null;
 const ensureDaySchedule = () => {
@@ -240,7 +246,9 @@ const SESSIONS = { Clinic: ['Morning', 'Evening'] };
 const sessionOrder = (r) => SESSIONS[r.VisitType]?.indexOf(r.Session) ?? 0;
 async function loadDaySchedules() {
   await ensureDaySchedule();
-  const rows = await query('SELECT DayName, VisitType, Session, FromTime, ToTime, BreakFrom, BreakTo, TokenMinutes FROM TokenDaySchedule');
+  // A session whose branch was removed since is open for any branch again.
+  const rows = await query(`SELECT t.DayName, t.VisitType, t.Session, t.FromTime, t.ToTime, t.BreakFrom, t.BreakTo, t.TokenMinutes, br.BranchId, br.BranchName
+    FROM TokenDaySchedule t LEFT JOIN Branch br ON br.BranchId=t.BranchId AND br.IsActive=1`);
   return rows.sort((x, y) => WEEK.indexOf(x.DayName) - WEEK.indexOf(y.DayName)
     || VISIT_TYPES.indexOf(x.VisitType) - VISIT_TYPES.indexOf(y.VisitType) || sessionOrder(x) - sessionOrder(y));
 }
@@ -248,7 +256,7 @@ async function loadDaySchedules() {
 function daySlots(all, day, vt) {
   const out = [];
   for (const r of all.filter((x) => x.DayName === day && x.VisitType === vt)) {
-    for (const s of tokenSlots(r)) out.push({ TokenNo: out.length + 1, Time: s.Time, Session: r.Session });
+    for (const s of tokenSlots(r)) out.push({ TokenNo: out.length + 1, Time: s.Time, Session: r.Session, BranchId: r.BranchId, BranchName: r.BranchName });
   }
   return out;
 }
@@ -280,7 +288,7 @@ router.get('/token-schedule', h(async (req, res) => {
   res.json({ days, totals: { Clinic: sum('Clinic'), All: sum('Clinic') } });
 }));
 
-// Body: { days: [{ DayName, VisitType, FromTime, ToTime, BreakFrom, BreakTo, TokenMinutes }] } — open timings only.
+// Body: { days: [{ DayName, VisitType, FromTime, ToTime, BreakFrom, BreakTo, TokenMinutes, BranchId }] } — open timings only.
 router.post('/token-schedule', h(async (req, res) => {
   const list = Array.isArray(req.body?.days) ? req.body.days : [];
   if (!list.length) throw bad('Add timing for at least one day');
@@ -292,11 +300,16 @@ router.post('/token-schedule', h(async (req, res) => {
     if (m && toMin(e.f) < toMin(m.t)) throw bad(`${e.d}: Clinic Evening must start after Morning ends`);
   }
   await ensureDaySchedule();
+  const branchIds = (await query('SELECT BranchId FROM Branch WHERE IsActive=1')).map((r) => r.BranchId);
+  ps.forEach((p, i) => {
+    p.br = Number(list[i].BranchId) || null;
+    if (p.br && !branchIds.includes(p.br)) throw bad(`${p.d} ${p.s}: branch not found`);
+  });
   await withTransaction(async (tx) => {
     await query('DELETE FROM TokenDaySchedule', {}, tx);
     for (const p of ps) {
-      await query(`INSERT INTO TokenDaySchedule (DayName, VisitType, Session, FromTime, ToTime, BreakFrom, BreakTo, TokenMinutes)
-        VALUES (@d,@v,@s,@f,@t,@bf,@bt,@m)`, p, tx);
+      await query(`INSERT INTO TokenDaySchedule (DayName, VisitType, Session, FromTime, ToTime, BreakFrom, BreakTo, TokenMinutes, BranchId)
+        VALUES (@d,@v,@s,@f,@t,@bf,@bt,@m,@br)`, p, tx);
     }
   });
   res.json({ ok: true });
@@ -374,7 +387,8 @@ router.post('/tokens', h(async (req, res) => {
     if (!d) throw bad('Doctor not found');
     doctorId = d.EmployeeId;
   }
-  const branchId = await pickBranch(b.BranchId);
+  // A session held at one branch decides the branch; otherwise it is the one picked at the desk.
+  const branchId = slot.BranchId || await pickBranch(b.BranchId);
   const row = await withTransaction(async (tx) => {
     await claimToken(tx, date, vt, slot);
     await oneTokenPerDay(tx, b.PatientId, date);
@@ -389,7 +403,8 @@ router.post('/tokens', h(async (req, res) => {
   res.json({ ...full, whatsapp });
 }));
 
-// Moves a confirmed booking to another date and/or token. Patient, doctor and notes stay.
+// Moves a confirmed booking to another date and/or token. Patient, doctor and notes stay; the branch follows the
+// new session's branch, if it has one.
 router.put('/bookings/:id/move', h(async (req, res) => {
   const id = Number(req.params.id);
   const [bk] = await query('SELECT BookingId, PatientId, Status FROM Booking WHERE BookingId=@id', { id });
@@ -400,8 +415,8 @@ router.put('/bookings/:id/move', h(async (req, res) => {
   await withTransaction(async (tx) => {
     await claimToken(tx, date, vt, slot, id);
     await oneTokenPerDay(tx, bk.PatientId, date, id);
-    await query(`UPDATE Booking SET ConfirmTime=CAST(@w AS DATETIME), TokenNo=@tn, VisitType=@vt WHERE BookingId=@id`,
-      { w: `${date} ${slot.Time}`, tn: slot.TokenNo, vt, id }, tx);
+    await query(`UPDATE Booking SET ConfirmTime=CAST(@w AS DATETIME), TokenNo=@tn, VisitType=@vt, BranchId=ISNULL(@br, BranchId) WHERE BookingId=@id`,
+      { w: `${date} ${slot.Time}`, tn: slot.TokenNo, vt, id, br: slot.BranchId || null }, tx);
   });
   const [full] = await query(`${BOOKING_SELECT} WHERE b.BookingId=@id`, { id });
   res.json(full);

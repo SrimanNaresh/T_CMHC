@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { query, h, bad } from '../db/query.js';
 import * as wa from '../services/whatsapp.js';
 import { loadBill, billPdf } from '../services/billPdf.js';
+import { ensureBranchSchema } from './branches.js';
 
 const router = Router();
 
@@ -248,7 +249,26 @@ function wallParts(v) {
 const fmtDate = (p) => `${pad2(p.d)}-${MONTHS[p.mo]}-${p.y}`;
 const fmtTime = (p) => `${((p.h + 11) % 12) + 1}:${pad2(p.mi)} ${p.h < 12 ? 'AM' : 'PM'}`;
 
-// {name} {clinic} {date} {time} {token} {doctor} -> values. Date / time / token / doctor come from the booking when given.
+// {address} and {location} (Google Maps link) of a message: the booking's branch, else the patient's own branch,
+// else the only branch there is; with none of these, the clinic's address. The link is the branch's map point,
+// or a map search for its address when no point is saved.
+export async function messagePlace(patientId, branchId) {
+  await ensureBranchSchema();
+  const [b] = await query(`SELECT TOP 1 BranchName AS Name, Address, Latitude, Longitude FROM Branch
+    WHERE BranchId = COALESCE(@b, (SELECT BranchId FROM Patient WHERE PatientId=@p),
+      (SELECT MAX(BranchId) FROM Branch WHERE IsActive=1 HAVING COUNT(*)=1))`, { b: branchId || null, p: Number(patientId) || 0 });
+  const [c] = b ? [] : await query('SELECT TOP 1 ClinicName AS Name, Address FROM ClinicMaster ORDER BY ClinicId');
+  const at = b || c || {};
+  // On one line, so *{address}* stays bold.
+  const address = String(at.Address || '').split(/\s*\n\s*/).map((l) => l.trim().replace(/,$/, '')).filter(Boolean).join(', ');
+  const hasPoint = at.Latitude != null && at.Longitude != null;
+  const find = hasPoint ? `${at.Latitude},${at.Longitude}` : address && encodeURIComponent(`${at.Name}, ${address}`);
+  return { address, location: find ? `https://www.google.com/maps/search/?api=1&query=${find}` : '' };
+}
+// The send window fills its templates in the browser and asks for the place here.
+router.get('/whatsapp/place', h(async (req, res) => res.json(await messagePlace(req.query.patientId))));
+
+// {name} {clinic} {date} {time} {token} {doctor} {address} {location} -> values. Date / time / token / doctor come from the booking when given.
 export function fillTemplate(body, v) {
   return String(body || '')
     .replaceAll('{name}', v.name || '')
@@ -256,7 +276,9 @@ export function fillTemplate(body, v) {
     .replaceAll('{date}', v.date || '')
     .replaceAll('{time}', v.time || '')
     .replaceAll('{token}', v.token || '')
-    .replaceAll('{doctor}', v.doctor || '');
+    .replaceAll('{doctor}', v.doctor || '')
+    .replaceAll('{address}', () => v.address || '')
+    .replaceAll('{location}', () => v.location || '');
 }
 
 export async function sendTemplateToPatient(patientId, templateId, bookingId) {
@@ -276,6 +298,7 @@ export async function sendTemplateToPatient(patientId, templateId, bookingId) {
     const text = fillTemplate(t.Body, {
       name: p?.Name, clinic: c?.ClinicName, date: fmtDate(when), time: fmtTime(when),
       token: String(bk?.VisitTokenNo ?? bk?.TokenNo ?? ''), doctor: bk?.DoctorName || '',
+      ...await messagePlace(patientId, bk?.BranchId),
     });
     await wa.send(slot, number, text, []);
     return { sent: true, template: t.Name, number };

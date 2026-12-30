@@ -1,14 +1,15 @@
 import { useEffect, useState } from 'react';
-import { Save, RotateCcw, Copy, Pencil, Trash2, Check, Sun, Sunset, Coffee, CalendarOff, AlertCircle } from 'lucide-react';
+import { Save, RotateCcw, Copy, Pencil, Trash2, Check, Sun, Sunset, Coffee, CalendarOff, AlertCircle, MapPin } from 'lucide-react';
 import api, { errMsg } from '../../lib/api';
-import { Button, PageHeader, TimeInput12, useToast } from '../../components/ui';
+import { Button, PageHeader, Select, TimeInput12, useToast } from '../../components/ui';
+import { useBranches } from '../../lib/branches';
 import { fClock } from '../../lib/fmt';
 
 const DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 // The rows of each day: a Morning and an Evening session.
 const ROWS = [
-  { key: 'Clinic|Morning', vt: 'Clinic', session: 'Morning', def: { FromTime: '09:00', ToTime: '13:00', BreakFrom: '', BreakTo: '', TokenMinutes: '15' } },
-  { key: 'Clinic|Evening', vt: 'Clinic', session: 'Evening', def: { FromTime: '16:00', ToTime: '20:00', BreakFrom: '', BreakTo: '', TokenMinutes: '15' } },
+  { key: 'Clinic|Morning', vt: 'Clinic', session: 'Morning', def: { FromTime: '09:00', ToTime: '13:00', BreakFrom: '', BreakTo: '', TokenMinutes: '15', BranchId: '' } },
+  { key: 'Clinic|Evening', vt: 'Clinic', session: 'Evening', def: { FromTime: '16:00', ToTime: '20:00', BreakFrom: '', BreakTo: '', TokenMinutes: '15', BranchId: '' } },
 ];
 const FULL_DAY = { Mon: 'Monday', Tue: 'Tuesday', Wed: 'Wednesday', Thu: 'Thursday', Fri: 'Friday', Sat: 'Saturday', Sun: 'Sunday' };
 const TODAY = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][new Date().getDay()];
@@ -54,7 +55,7 @@ const breakBad = (r) => { const e = rowError(r); return e.includes('break') || e
 const toForm = (saved) => Object.fromEntries(DAYS.map((d) => [d, Object.fromEntries(ROWS.map((row) => {
   const r = saved?.days?.find((x) => x.DayName === d && (x.VisitType || 'Clinic') === row.vt && (x.Session || '') === row.session);
   return [row.key, r
-    ? { on: true, FromTime: r.FromTime, ToTime: r.ToTime, BreakFrom: r.BreakFrom || '', BreakTo: r.BreakTo || '', TokenMinutes: String(r.TokenMinutes) }
+    ? { on: true, FromTime: r.FromTime, ToTime: r.ToTime, BreakFrom: r.BreakFrom || '', BreakTo: r.BreakTo || '', TokenMinutes: String(r.TokenMinutes), BranchId: r.BranchId ? String(r.BranchId) : '' }
     : { on: false, ...row.def }];
 }))]));
 
@@ -63,6 +64,8 @@ export default function TokenGeneration() {
   const [saved, setSaved] = useState(null);
   const [f, setF] = useState(toForm(null));
   const [busy, setBusy] = useState(false);
+  const { active: branches } = useBranches(); // each session can be held at one branch
+  const branchName = (id) => branches.find((b) => String(b.BranchId) === id)?.BranchName;
   // Day open in the editor beside the week. With nothing saved yet it starts on Monday.
   const [editDay, setEditDay] = useState(null);
   const loadSchedule = () => api.get('/token-schedule').then((r) => { setSaved(r.data); setF(toForm(r.data)); setEditDay(r.data?.days?.length ? null : 'Mon'); });
@@ -137,22 +140,23 @@ export default function TokenGeneration() {
   const iconBtn = 'inline-flex h-7 items-center gap-1 rounded-md border px-2 text-xs font-medium transition-colors';
   const rowCols = 'lg:grid lg:grid-cols-[150px_minmax(0,1fr)_minmax(0,1fr)_56px_150px] lg:items-center lg:gap-3';
 
-  // One session of a day in the week list: its timing, minutes per token and break on one line.
+  // One session of a day in the week list: its timing, and below it the branch, minutes per token and break.
   const sessionCell = (d, row) => {
     const r = f[d][row.key]; const L = ROW_LOOK[row.key]; const Icon = L.icon;
+    const place = branchName(r.BranchId);
+    const pause = r.BreakFrom && `${fClock(r.BreakFrom)} – ${fClock(r.BreakTo)}`;
     return (
       <div key={row.key} className="order-4 flex min-w-0 basis-full items-center gap-2 text-13 lg:order-none">
         <Icon size={15} aria-label={L.label} className={`shrink-0 ${!r.on ? 'text-ink-300' : row.session === 'Morning' ? 'text-amber-500' : 'text-indigo-500'}`} />
         {r.on ? (
-          <>
-            <span className="whitespace-nowrap font-medium tabular-nums text-ink-800">{fClock(r.FromTime)} – {fClock(r.ToTime)}</span>
-            <span className="whitespace-nowrap text-11 text-ink-500">{r.TokenMinutes} min</span>
-            {r.BreakFrom && (
-              <span title={`Break ${fClock(r.BreakFrom)} – ${fClock(r.BreakTo)}`} className="inline-flex min-h-[18px] min-w-0 items-center gap-1 rounded-full bg-amber-50 px-2 text-11 text-amber-800">
-                <Coffee size={11} className="shrink-0" /> <span className={editDay ? 'xl:hidden' : 'truncate'}>{fClock(r.BreakFrom)} – {fClock(r.BreakTo)}</span>
-              </span>
-            )}
-          </>
+          <div className="min-w-0 leading-tight">
+            <p className="truncate font-medium tabular-nums text-ink-800">{fClock(r.FromTime)} – {fClock(r.ToTime)}</p>
+            <p title={[place, `${r.TokenMinutes} min per token`, pause && `Break ${pause}`].filter(Boolean).join(' · ')} className="flex items-center gap-1.5 whitespace-nowrap text-11 text-ink-500">
+              {place && <span className="inline-flex min-w-0 items-center gap-0.5 font-semibold text-sky-700"><MapPin size={10} className="shrink-0" /><span className="truncate">{place}</span></span>}
+              <span className="shrink-0">{r.TokenMinutes} min</span>
+              {pause && <span className="inline-flex min-w-0 items-center gap-0.5 text-amber-800"><Coffee size={10} className="shrink-0" /><span className="truncate">{pause}</span></span>}
+            </p>
+          </div>
         ) : <span className="text-12 italic text-ink-500">Closed</span>}
       </div>
     );
@@ -211,6 +215,15 @@ export default function TokenGeneration() {
         </div>
         {r.on && (
           <>
+            {branches.length > 0 && (
+              <label className={line}>
+                <span className="col-span-2 text-12 text-ink-600 sm:col-span-1">Branch</span>
+                <Select aria-label={`${L.label} branch`} className="col-span-2 min-w-0" value={r.BranchId} onChange={(e) => set(d, row.key, { BranchId: e.target.value })}>
+                  <option value="">Any branch</option>
+                  {branches.map((b) => <option key={b.BranchId} value={b.BranchId}>{b.BranchName}</option>)}
+                </Select>
+              </label>
+            )}
             <div className={line}>
               <span className="col-span-2 text-12 text-ink-600 sm:col-span-1">Timing</span>
               <TimeInput12 invalid={toMin(r.FromTime) >= toMin(r.ToTime) || (eveMin && toMin(r.FromTime) < toMin(eveMin))} min={eveMin} max={eveMin && '23:50'} value={r.FromTime}
@@ -235,7 +248,7 @@ export default function TokenGeneration() {
 
   return (
     <div className="w-full">
-      <PageHeader title="Token Generation" subtitle="Set each day's Morning and Evening timing. Patients are booked in Appointment › Booking." />
+      <PageHeader title="Token Generation" subtitle="Set each day's Morning and Evening timing and branch. Patients are booked in Appointment › Booking." />
 
       <div className="card !pt-3 !pb-0">
         <div className="mb-2 flex flex-wrap items-center gap-x-5 gap-y-1">

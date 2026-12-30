@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Ticket, Search, Printer, XCircle, CalendarX2, RefreshCw, ArrowLeftRight, UserPlus, Save } from 'lucide-react';
+import { Ticket, Search, Printer, XCircle, MapPin, CalendarX2, RefreshCw, ArrowLeftRight, UserPlus, Save } from 'lucide-react';
 import api, { errMsg } from '../../lib/api';
 import { useAuth } from '../../lib/auth';
 import { BranchField, rememberBranch, useBranches } from '../../lib/branches';
@@ -70,6 +70,12 @@ function columnsOf(groups) {
   return cols;
 }
 
+// The branch a session is held at (Token Generation), or nothing when any branch can be booked.
+function SessionBranch({ slots }) {
+  const name = slots.find((s) => s.BranchName)?.BranchName;
+  return name ? <span className="inline-flex min-w-0 items-center gap-1 rounded-md bg-teal-700 px-2.5 py-0.5 text-sm font-bold text-white shadow-sm"><MapPin size={14} className="shrink-0" /><span className="truncate">{name}</span></span> : null;
+}
+
 const GROUP_TONE = { Clinic: 'bg-brand-50 text-brand-800' };
 
 export default function Booking() {
@@ -121,6 +127,7 @@ export default function Booking() {
                 <section key={c.key} className="rounded-xl border border-ink-100 bg-ink-50/40 p-2.5">
                   <div className="mb-2 flex flex-wrap items-center gap-1.5">
                     <span className={`rounded-md px-2 py-0.5 text-sm font-semibold ${GROUP_TONE[c.VisitType]}`}>{c.title}</span>
+                    <SessionBranch slots={c.slots} />
                     {c.slots.length > 0 && <><Badge color="green">{free} available</Badge><Badge color="blue">{c.slots.length - free} booked</Badge></>}
                   </div>
                   {c.slots.length === 0
@@ -233,7 +240,7 @@ function MoveToken({ data, slot, clinic, onCancel, onDone }) {
               <span className={`mb-1 inline-block rounded-md px-2 py-0.5 text-xs font-semibold ${GROUP_TONE[g.VisitType]}`}>{g.VisitType}</span>
               {sessionsOf(g.slots).map(([session, slots]) => (
                 <div key={session || '-'} className="mb-1.5">
-                  {session && <div className="mb-1 text-11 font-semibold uppercase tracking-wide text-ink-500">{session}</div>}
+                  {session && <div className="mb-1 flex items-center gap-2 text-11 font-semibold uppercase tracking-wide text-ink-500">{session} <span className="normal-case tracking-normal"><SessionBranch slots={slots} /></span></div>}
                   <div className="grid grid-cols-3 gap-1.5 sm:grid-cols-6">
                     {slots.map((s) => {
                       const cur = isCurrent(g, s);
@@ -324,8 +331,9 @@ function IssueToken({ data, slot, clinic, branches, onDone }) {
   useEffect(() => { api.get('/employees', { params: { type: 'Doctor' } }).then((r) => setDoctors(r.data)); }, []);
 
   const showBranch = branches.active.length > 0;
-  // The patient's own branch is filled in, else this computer's last one; staff can change it for this visit.
-  const branchId = f.BranchId ?? branches.pickDefault(sel?.BranchId);
+  // A session held at one branch decides the branch. Otherwise the patient's own branch is filled in, else this
+  // computer's last one; staff can change it for this visit.
+  const branchId = slot.BranchId ?? f.BranchId ?? branches.pickDefault(sel?.BranchId);
 
   const search = async (e) => {
     e?.preventDefault();
@@ -349,7 +357,7 @@ function IssueToken({ data, slot, clinic, branches, onDone }) {
     setBusy(true);
     try {
       const bk = (await api.post('/tokens', { Date: data.date, TokenNo: slot.TokenNo, VisitType: slot.VisitType, PatientId: sel.PatientId, ...f, BranchId: branchId, ...wa.payload() })).data;
-      rememberBranch(branchId);
+      if (!slot.BranchId) rememberBranch(branchId);
       toast(`${slot.VisitType} token ${slot.TokenNo} booked for ${sel.Name}`);
       waResult(toast, bk.whatsapp);
       if (print) printSlip(clinic, data, slot, bk);
@@ -378,7 +386,9 @@ function IssueToken({ data, slot, clinic, branches, onDone }) {
               {doctors.map((d) => <option key={d.EmployeeId} value={d.EmployeeId}>{d.Name}</option>)}
             </Select>
           </Field>
-          {showBranch && <BranchField branches={branches} required value={branchId} onChange={(v) => setF({ ...f, BranchId: v })} />}
+          {slot.BranchId
+            ? <Field label="Branch"><Input readOnly value={slot.BranchName} title="Set for this session in Token Generation" /></Field>
+            : showBranch && <BranchField branches={branches} required value={branchId} onChange={(v) => setF({ ...f, BranchId: v })} />}
           <Field label="Notes" className="sm:col-span-3"><Textarea rows={1} value={f.Notes} onChange={(e) => setF({ ...f, Notes: e.target.value })} placeholder="Reason for visit (optional)" /></Field>
         </div>
         <div className="flex flex-wrap items-center justify-end gap-2">

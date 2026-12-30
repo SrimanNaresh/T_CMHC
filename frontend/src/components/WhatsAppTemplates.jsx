@@ -6,6 +6,7 @@ import { fDate, fTime, nowLocal } from '../lib/fmt';
 import { boldParts, toggleBold } from '../lib/waText';
 
 // Placeholders a template may use; they are filled in when the template is picked in the send window.
+// {address} {location} are the branch's (see messagePlace on the server).
 // {date} {time} {token} {doctor} are the appointment's when sent on Confirm; otherwise today / now.
 export const PLACEHOLDERS = [
   { key: '{name}', label: 'Patient name' },
@@ -14,8 +15,10 @@ export const PLACEHOLDERS = [
   { key: '{token}', label: 'Token number' },
   { key: '{doctor}', label: 'Doctor name' },
   { key: '{clinic}', label: 'Clinic name' },
+  { key: '{address}', label: 'Address of the branch' },
+  { key: '{location}', label: 'Google Maps link of the branch' },
 ];
-export const fillTemplate = (body, { name, clinic, date, time, token, doctor } = {}) => {
+export const fillTemplate = (body, { name, clinic, date, time, token, doctor, address, location } = {}) => {
   const now = nowLocal();
   return String(body || '')
     .replaceAll('{name}', name || '')
@@ -23,7 +26,9 @@ export const fillTemplate = (body, { name, clinic, date, time, token, doctor } =
     .replaceAll('{date}', date || fDate(now))
     .replaceAll('{time}', time || fTime(now))
     .replaceAll('{token}', token || '')
-    .replaceAll('{doctor}', doctor || '');
+    .replaceAll('{doctor}', doctor || '')
+    .replaceAll('{address}', () => address || '')
+    .replaceAll('{location}', () => location || '');
 };
 
 // WhatsApp-style bubble: *text* shows as bold, the way the patient sees it.
@@ -120,7 +125,7 @@ export default function WhatsAppTemplates({ onCount }) {
           </div>
           <Textarea id="wa-tpl-body" className="wa-message mt-1" rows={5} onKeyDown={(e) => { if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'b') { e.preventDefault(); bold(); } }} onBlur={(e) => { e.target.dataset.caret = e.target.selectionStart; }} maxLength={4000} placeholder="Type the message. English and Tamil are both fine." value={form.Body} onChange={(e) => setForm({ ...form, Body: e.target.value })} />
           <div className="mt-0.5 flex justify-between gap-2 text-11 text-ink-400">
-            <span>On Confirm, {'{date}'} {'{time}'} {'{token}'} {'{doctor}'} are the appointment&apos;s; elsewhere today&apos;s date and the current time.</span>
+            <span>On Confirm, {'{date}'} {'{time}'} {'{token}'} {'{doctor}'} are the appointment&apos;s; elsewhere today&apos;s date and the current time. {'{address}'} {'{location}'} come from the branch.</span>
             <span>{form.Body.length}/4000</span>
           </div>
         </div>

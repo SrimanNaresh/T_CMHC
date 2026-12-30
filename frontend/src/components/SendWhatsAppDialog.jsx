@@ -46,21 +46,25 @@ export default function SendWhatsAppDialog({ open, onClose, patient }) {
   const [check, setCheck] = useState(null);
   const [templates, setTemplates] = useState([]);
   const [tpl, setTpl] = useState('');
+  const [place, setPlace] = useState({}); // { address, location } for {address} and {location}
   const { slot, picker } = useWhatsAppSender(open);
   const { st, connect } = useWhatsAppLink(open, slot);
   const number = waNumber(patient?.MobileNo);
   const okNumber = number.length >= 11;
 
-  const fill = (t) => fillTemplate(t.Body, { name: patient?.Name, clinic: clinic?.ClinicName });
+  const fill = (t, at = place) => fillTemplate(t.Body, { name: patient?.Name, clinic: clinic?.ClinicName, ...at });
   // Opens with the default template when there is one, else a plain greeting.
   useEffect(() => {
     if (!open) return;
     setFiles([]); setTpl('');
     setText(`Hello ${patient?.Name || ''},\n\n\n— ${clinic?.ClinicName || 'Care Multispeciality'}`.replace(/ ,/, ','));
-    api.get('/whatsapp/templates').then((r) => {
-      setTemplates(r.data);
+    Promise.all([
+      api.get('/whatsapp/templates'),
+      api.get('/whatsapp/place', { params: { patientId: patient?.PatientId } }).then((r) => r.data).catch(() => ({})),
+    ]).then(([r, at]) => {
+      setTemplates(r.data); setPlace(at);
       const def = r.data.find((t) => t.IsDefault);
-      if (def) { setTpl(String(def.TemplateId)); setText(fill(def)); }
+      if (def) { setTpl(String(def.TemplateId)); setText(fill(def, at)); }
     }).catch(() => setTemplates([]));
   }, [open, patient?.PatientId]); // eslint-disable-line react-hooks/exhaustive-deps
 
