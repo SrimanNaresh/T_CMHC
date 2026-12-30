@@ -13,6 +13,9 @@ export function AuthProvider({ children }) {
     document.title = r.data.AppName || r.data.ClinicName || 'CMHC';
   }).catch(() => {});
 
+  // Clinic Profile: show a chosen logo in the header before it is saved (refreshClinic undoes it).
+  const previewLogo = (Logo) => setClinic((c) => ({ ...c, Logo }));
+
   useEffect(() => {
     refreshClinic();
     if (!localStorage.getItem('cmhc_token')) return setState((s) => ({ ...s, loading: false }));
@@ -31,5 +34,5 @@ export function AuthProvider({ children }) {
     setState({ loading: false, user: null, screens: [], validity: null });
   };
 
-  return <AuthCtx.Provider value={{ ...state, clinic, refreshClinic, login, logout }}>{children}</AuthCtx.Provider>;
+  return <AuthCtx.Provider value={{ ...state, clinic, refreshClinic, previewLogo, login, logout }}>{children}</AuthCtx.Provider>;
 }

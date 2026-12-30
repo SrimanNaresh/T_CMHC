@@ -81,7 +81,7 @@ export function WhatsAppLinkPanel({ st, connect }) {
   if (st.state === 'qr' && st.qr) {
     return (
       <div className="flex flex-col items-center gap-3 rounded-lg border border-[#25D366]/40 bg-[#25D366]/5 p-3 sm:flex-row sm:items-start">
-        <img src={st.qr} alt="WhatsApp QR code" className="h-44 w-44 shrink-0 rounded bg-white p-1 ring-1 ring-ink-100" />
+        <img src={st.qr} alt="WhatsApp QR code" className="h-44 w-44 shrink-0 lg:h-40 lg:w-40 rounded bg-white p-1 ring-1 ring-ink-100" />
         <ol className="list-decimal space-y-1 pl-5 text-13 text-ink-700">
           <li>Open <b>WhatsApp</b> on the clinic phone.</li>
           <li>Tap <b>⋮ / Settings › Linked devices › Link a device</b>.</li>
@@ -95,7 +95,7 @@ export function WhatsAppLinkPanel({ st, connect }) {
     <div className={`flex flex-wrap items-center gap-3 rounded-lg border px-3 py-2 text-13 ${st.state === 'error' ? 'border-red-200 bg-red-50 text-red-700' : 'border-ink-200 bg-ink-50 text-ink-600'}`}>
       {starting
         ? <><Loader2 size={15} className="animate-spin" /> Connecting to WhatsApp…</>
-        : <span className="flex-1">{st.state === 'error' ? st.error || 'WhatsApp could not start.' : 'WhatsApp is not connected yet. Connect it once with the clinic phone to send images and text directly.'}</span>}
+        : <span className="min-w-[12rem] flex-1">{st.state === 'error' ? st.error || 'WhatsApp could not start.' : 'WhatsApp is not connected yet. Connect it once with the clinic phone to send images and text directly.'}</span>}
       {!starting && <Button size="sm" onClick={connect}>{st.state === 'error' ? 'Try again' : 'Connect WhatsApp'}</Button>}
     </div>
   );

@@ -2,7 +2,7 @@
 // from index.css, section-coloured card headers, gradient icon badges.
 import { createContext, useCallback, useContext, useState } from 'react';
 import { useLocation } from 'react-router-dom';
-import { X, CheckCircle2, AlertCircle, Inbox } from 'lucide-react';
+import { X, CheckCircle2, AlertCircle, Inbox, ArrowDown, ArrowUp, ChevronsUpDown } from 'lucide-react';
 import { sectionOf } from '../lib/menu';
 
 /* ---------- Toasts ---------- */
@@ -175,6 +175,7 @@ export function Badge({ children, color = 'slate' }) {
     slate: 'bg-ink-100 text-ink-600', green: 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-100',
     blue: 'bg-brand-50 text-brand-700 ring-1 ring-brand-100', amber: 'bg-amber-50 text-amber-700 ring-1 ring-amber-100',
     red: 'bg-red-50 text-red-600 ring-1 ring-red-100', teal: 'bg-teal-50 text-teal-700 ring-1 ring-teal-100',
+    violet: 'bg-violet-50 text-violet-700 ring-1 ring-violet-100',
   }[color];
   return <span className={`badge ${c}`}>{children}</span>;
 }
@@ -195,7 +196,7 @@ export function Spinner({ label = 'Loading...' }) {
 
 export function EmptyState({ message = 'No records found.' }) {
   return (
-    <div className="flex flex-col items-center px-4 py-10 text-center">
+    <div className="flex flex-col items-center px-4 py-6 text-center">
       <span className="mb-2.5 flex h-12 w-12 items-center justify-center rounded-2xl bg-gradient-to-br from-ink-50 to-ink-100 text-ink-400 ring-1 ring-ink-100">
         <Inbox size={22} />
       </span>
@@ -205,13 +206,42 @@ export function EmptyState({ message = 'No records found.' }) {
 }
 
 /* ---------- Table (list screens: inside a flush card) ---------- */
-export function Table({ columns, rows, keyField, empty = 'No records found.', loading, onRowClick, rowClass }) {
+// A column with `sort` (row => value) can be ordered from its heading: first click A-Z / low-high,
+// second click the other way, third click back to the list's own order. Blank values always come last.
+const isBlank = (v) => v === null || v === undefined || v === '';
+const compare = (a, b) => (typeof a === 'number' && typeof b === 'number' ? a - b : String(a).localeCompare(String(b), undefined, { numeric: true, sensitivity: 'base' }));
+
+// `top` = content above the headings in the same card (e.g. a search bar); it stays put while the rows scroll.
+// phone(row) = what a row looks like on phones, in place of the wide table.
+export function Table({ columns, rows: given, keyField, empty = 'No records found.', loading, onRowClick, rowClass, top, phone }) {
+  const [order, setOrder] = useState(null); // { label, desc }
+  const by = order && columns.find((c) => c.label === order.label)?.sort;
+  const rows = !by ? given : [...given].sort((x, y) => {
+    const a = by(x); const b = by(y);
+    if (isBlank(a) || isBlank(b)) return isBlank(a) - isBlank(b);
+    return order.desc ? compare(b, a) : compare(a, b);
+  });
+  const next = (label) => setOrder((o) => (o?.label !== label ? { label, desc: false } : o.desc ? null : { label, desc: true }));
+  const heading = (c) => {
+    if (c.head) return c.head; // e.g. a tick-all box
+    if (!c.sort) return c.label;
+    const on = order?.label === c.label;
+    const Icon = !on ? ChevronsUpDown : order.desc ? ArrowDown : ArrowUp;
+    return (
+      <button type="button" onClick={() => next(c.label)} title={`Sort by ${c.label}`}
+        className={`inline-flex items-center gap-1 whitespace-nowrap rounded [font:inherit] [letter-spacing:inherit] [text-transform:inherit] hover:text-brand-700 ${on ? 'text-brand-700' : ''}`}>
+        {c.label}<Icon size={13} className={on ? '' : 'opacity-40'} />
+      </button>
+    );
+  };
   return (
     <div className="card-flush">
-      <div className="overflow-x-auto">
+      {top && <div className="shrink-0 border-b border-ink-100 px-4 pb-3 pt-2.5 sm:px-6">{top}</div>}
+      {phone && !loading && rows.length > 0 && <ul className="divide-y divide-ink-100 md:hidden">{rows.map((r, i) => <li key={r[keyField] ?? i}>{phone(r)}</li>)}</ul>}
+      <div className={`overflow-x-auto ${phone ? 'max-md:hidden' : ''}`}>
         <table className="table">
           <thead>
-            <tr>{columns.map((c) => <th key={c.key || c.label} className={c.className || ''}>{c.label}</th>)}</tr>
+            <tr>{columns.map((c) => <th key={c.key || c.label} className={c.className || ''} aria-sort={order && order.label === c.label ? (order.desc ? 'descending' : 'ascending') : undefined}>{heading(c)}</th>)}</tr>
           </thead>
           <tbody>
             {!loading && rows.map((r, i) => (
@@ -229,16 +259,18 @@ export function Table({ columns, rows, keyField, empty = 'No records found.', lo
 }
 
 /* ---------- Modal ---------- */
-export function Modal({ open, title, onClose, children, width = 'max-w-2xl' }) {
+// `footer` = buttons that stay in view under the content while it scrolls; such a window uses the full height.
+export function Modal({ open, title, onClose, children, width = 'max-w-2xl', footer }) {
   if (!open) return null;
   return (
     <div className="no-print fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-ink-900/50 p-2 backdrop-blur-sm sm:p-4" onMouseDown={onClose}>
-      <div className={`mt-4 w-full sm:mt-8 ${width} animate-fade-in overflow-hidden rounded-2xl bg-white shadow-elevated`} onMouseDown={(e) => e.stopPropagation()}>
+      <div className={`w-full ${footer ? '' : 'mt-4 sm:mt-8'} ${width} animate-fade-in overflow-hidden rounded-2xl bg-white shadow-elevated`} onMouseDown={(e) => e.stopPropagation()}>
         <div className="flex items-start justify-between gap-3 border-b border-ink-100 bg-gradient-to-r from-ink-50 to-white px-4 py-3 sm:items-center sm:px-6 sm:py-3.5">
           <h3 className="min-w-0 text-base font-bold leading-snug tracking-tight text-ink-800">{title}</h3>
           <button onClick={onClose} aria-label="Close" className="shrink-0 rounded-lg p-1.5 text-ink-400 transition-colors hover:bg-ink-100 hover:text-ink-600"><X size={20} /></button>
         </div>
-        <div className="max-h-[80vh] overflow-y-auto p-4 sm:max-h-[75vh] sm:p-6">{children}</div>
+        <div className={`overflow-y-auto p-4 ${footer ? 'max-h-[calc(100dvh-8.75rem)] sm:px-6' : 'max-h-[80vh] sm:max-h-[75vh] sm:p-6'}`}>{children}</div>
+        {footer && <div className="flex items-center justify-end gap-2 border-t border-ink-100 bg-ink-50/60 px-4 py-2.5 sm:px-6">{footer}</div>}
       </div>
     </div>
   );

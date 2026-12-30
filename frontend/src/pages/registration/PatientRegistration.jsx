@@ -5,6 +5,7 @@ import api, { errMsg } from '../../lib/api';
 import { useAuth } from '../../lib/auth';
 import { canSee } from '../../lib/menu';
 import { Button, Card, Field, Input, PageHeader, Select, Textarea, useToast } from '../../components/ui';
+import { BranchField, rememberBranch, useBranches } from '../../lib/branches';
 import ReferralSelect from '../../components/ReferralSelect';
 
 const blank = { Name: '', MobileNo: '', Age: '', Gender: '', Address: '', Referral: '' };
@@ -19,22 +20,36 @@ export default function PatientRegistration() {
   const [busy, setBusy] = useState(false);
   const [nextCode, setNextCode] = useState('');
   const set = (k) => (e) => setF({ ...f, [k]: e.target.value });
-  const loadNext = () => api.get('/patients/next-id').then((r) => setNextCode(r.data.PatientCode)).catch(() => setNextCode(''));
+  const branches = useBranches();
+  const showBranch = branches.active.length > 0 || !!f.BranchId;
+  // New patient: this computer's last branch is filled in, until another is picked.
+  const branchId = f.PatientId ? f.BranchId : f.BranchId ?? branches.pickDefault();
 
   useEffect(() => {
     const id = params.get('id');
     if (id) api.get(`/patients/${id}`).then((r) => setF(r.data));
-    else { setF({ ...blank, Name: params.get('name') || '', MobileNo: params.get('mobile') || '' }); loadNext(); }
+    else { setF({ ...blank, Name: params.get('name') || '', MobileNo: params.get('mobile') || '' }); }
   }, [params]);
+
+  // The ID the next patient gets: each branch has its own numbering. Loads again for another branch and after a save.
+  useEffect(() => {
+    if (f.PatientId || params.get('id')) return undefined;
+    let live = true;
+    api.get('/patients/next-id', { params: { branchId: branchId || undefined } })
+      .then((r) => { if (live) setNextCode(r.data.PatientCode); }).catch(() => { if (live) setNextCode(''); });
+    return () => { live = false; };
+  }, [branchId, saved, f.PatientId, params]);
 
   const save = async (e) => {
     e.preventDefault();
+    if (showBranch && !f.PatientId && !branchId) return toast('Select a branch', 'error');
     setBusy(true);
     try {
-      const r = await api.post('/patients', f);
+      const r = await api.post('/patients', { ...f, BranchId: branchId });
+      if (!f.PatientId) rememberBranch(branchId);
       toast(f.PatientId ? 'Patient updated' : `Patient registered — ${r.data.PatientCode}`);
       setSaved(r.data);
-      if (!f.PatientId) { setF(blank); loadNext(); } else setF(r.data);
+      if (!f.PatientId) setF(blank); else setF(r.data);
     } catch (e2) { toast(errMsg(e2), 'error'); } finally { setBusy(false); }
   };
 
@@ -51,18 +66,21 @@ export default function PatientRegistration() {
         </div>
       )}
       <Card>
-        {/* Every field the same width: three equal columns, two even rows; Address spans the full width. */}
-        <form onSubmit={save} className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+        {/* Four equal columns: Patient ID, Name, Mobile No / Age + Gender, Branch, Referral; Address fills the fourth over both rows. */}
+        <form onSubmit={save} className="grid gap-x-4 gap-y-3 sm:grid-cols-2 lg:grid-cols-4">
           <Field label="Patient ID"><Input disabled className="font-mono font-semibold !text-brand-700" value={f.PatientCode || nextCode || 'Auto generated'} /></Field>
           <Field label="Name" required><Input autoFocus value={f.Name} onChange={set('Name')} /></Field>
           <Field label="Mobile No"><Input inputMode="numeric" maxLength={10} value={f.MobileNo || ''} onChange={(e) => setF({ ...f, MobileNo: e.target.value.replace(/\D/g, '') })} /></Field>
-          <Field label="Age"><Input type="number" min="0" max="120" value={f.Age ?? ''} onChange={set('Age')} /></Field>
-          <Field label="Gender">
-            <Select value={f.Gender || ''} onChange={set('Gender')}><option value="">—</option><option>Male</option><option>Female</option><option>Other</option></Select>
-          </Field>
+          <Field label="Address" className="flex flex-col lg:row-span-2"><Textarea rows={2} className="flex-1 resize-none" value={f.Address || ''} onChange={set('Address')} /></Field>
+          <div className="grid grid-cols-2 gap-3">
+            <Field label="Age"><Input type="number" min="0" max="120" value={f.Age ?? ''} onChange={set('Age')} /></Field>
+            <Field label="Gender">
+              <Select value={f.Gender || ''} onChange={set('Gender')}><option value="">—</option><option>Male</option><option>Female</option><option>Other</option></Select>
+            </Field>
+          </div>
+          {showBranch && <BranchField branches={branches} value={branchId} required={!f.PatientId} onChange={(v) => setF({ ...f, BranchId: v })} />}
           <div><span className="label">Referral</span><ReferralSelect value={f.Referral || ''} onChange={(v) => setF({ ...f, Referral: v })} /></div>
-          <Field label="Address" className="sm:col-span-full"><Textarea rows={2} value={f.Address || ''} onChange={set('Address')} /></Field>
-          <div className="flex justify-end gap-2 sm:col-span-full">
+          <div className="flex items-end justify-end gap-2 sm:col-span-full">
             <Button type="button" variant="secondary" icon={RotateCcw} onClick={() => (f.PatientId ? nav('/registration/patient') : setF(blank))}>{f.PatientId ? 'New' : 'Clear'}</Button>
             <Button type="submit" icon={Save} loading={busy}>{f.PatientId ? 'Update' : 'Register'}</Button>
           </div>

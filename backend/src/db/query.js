@@ -6,6 +6,7 @@ export async function query(text, params = {}, tx = null) {
   const req = tx ? new sql.Request(tx) : (await getPool()).request();
   for (const [k, v] of Object.entries(params)) {
     if (typeof v === 'string') req.input(k, sql.NVarChar(sql.MAX), v);
+    else if (Buffer.isBuffer(v)) req.input(k, sql.VarBinary(sql.MAX), v);
     else req.input(k, v === undefined ? null : v);
   }
   const r = await req.query(text);

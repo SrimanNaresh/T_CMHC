@@ -6,6 +6,10 @@ import sql from 'mssql';
 import dotenv from 'dotenv';
 import { hashPassword } from '../utils/password.js';
 import { ASSESSMENT_SCHEMA_SQL } from '../routes/assessmentOptions.js';
+import { BRANCH_SCHEMA_SQL } from '../routes/branches.js';
+import { PATIENT_FILE_SCHEMA_SQL } from '../routes/patientFiles.js';
+import { VITAL_SCHEMA_SQL } from '../routes/vitals.js';
+import { COURIER_SCHEMA_SQL } from '../routes/courier.js';
 
 dotenv.config();
 
@@ -332,6 +336,10 @@ async function main() {
   const pool = await new sql.ConnectionPool({ ...base, database: DB }).connect();
   await pool.request().batch(schema);
   await pool.request().batch(ASSESSMENT_SCHEMA_SQL);
+  await pool.request().batch(BRANCH_SCHEMA_SQL);
+  await pool.request().batch(PATIENT_FILE_SCHEMA_SQL);
+  await pool.request().batch(VITAL_SCHEMA_SQL);
+  await pool.request().batch(COURIER_SCHEMA_SQL);
   console.log('Tables ready');
 
   const users = await pool.request().query('SELECT COUNT(*) AS c FROM AppUser');

@@ -29,7 +29,7 @@ export default function ConfirmForm({ patient, defaultType = 'Walk-in', defaultT
     setBusy(true);
     try {
       const r = await api.post('/bookings', { ...f, PatientId: patient.PatientId, ...wa.payload() });
-      toast(`${patient.Name} confirmed`);
+      toast(`${patient.Name} confirmed${r.data.VisitTokenNo ? ` · Token No ${r.data.VisitTokenNo}` : ''}`);
       waResult(toast, r.data.whatsapp);
       onDone?.();
     } catch (e) { toast(errMsg(e), 'error'); } finally { setBusy(false); }

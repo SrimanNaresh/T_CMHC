@@ -270,12 +270,12 @@ export async function sendTemplateToPatient(patientId, templateId, bookingId) {
     const number = await patientNumber(Number(patientId));
     const slot = await requireSender();
     const [c] = await query('SELECT TOP 1 ClinicName FROM ClinicMaster ORDER BY ClinicId');
-    const [bk] = bookingId ? await query(`SELECT b.ConfirmTime, b.TokenNo, e.Name AS DoctorName FROM Booking b
+    const [bk] = bookingId ? await query(`SELECT b.*, e.Name AS DoctorName FROM Booking b
       LEFT JOIN Employee e ON e.EmployeeId=b.DoctorId WHERE b.BookingId=@id`, { id: Number(bookingId) }) : [];
     const when = wallParts(bk?.ConfirmTime || new Date(Date.now() + 330 * 60000)); // no booking: now, in IST
     const text = fillTemplate(t.Body, {
       name: p?.Name, clinic: c?.ClinicName, date: fmtDate(when), time: fmtTime(when),
-      token: bk?.TokenNo ? String(bk.TokenNo) : '', doctor: bk?.DoctorName || '',
+      token: String(bk?.VisitTokenNo ?? bk?.TokenNo ?? ''), doctor: bk?.DoctorName || '',
     });
     await wa.send(slot, number, text, []);
     return { sent: true, template: t.Name, number };

@@ -50,10 +50,10 @@ export default function UserMaster() {
   };
 
   return (
-    <div className="w-full">
+    <div className="fit w-full">
       <PageHeader title="User Accounts" subtitle="Admin users see every screen. Other users see only the screens given in Access Permissions." />
-      <Card title={f.UserId ? `Edit ${f.UserName}` : 'New User'}>
-        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+      <Card className="mb-3 !pb-4" title={f.UserId ? `Edit ${f.UserName}` : 'New User'}>
+        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
           <Field label="Role"><Select value={f.Role} onChange={setRole}>{ROLES.map((r) => <option key={r}>{r}</option>)}</Select></Field>
           <div>
             <Field label="Full Name">
@@ -73,17 +73,16 @@ export default function UserMaster() {
             <Input type="password" value={f.Password || ''} onChange={set('Password')} autoComplete="new-password" />
           </Field>
           <Field label="Active">
-            <label className="flex h-[38px] items-center gap-2 text-sm">
+            <label className="flex h-[30px] items-center gap-2 text-sm">
               <input type="checkbox" className="h-4 w-4 accent-brand-600" checked={!!f.IsActive} onChange={(e) => setF({ ...f, IsActive: e.target.checked })} /> Active
             </label>
           </Field>
         </div>
-        <div className="mt-4 flex justify-end gap-2">
+        <div className="mt-3 flex justify-end gap-2">
           {f.UserId && <Button variant="secondary" icon={RotateCcw} onClick={() => setF(blank)}>Cancel</Button>}
           <Button icon={Save} loading={busy} onClick={save}>Save</Button>
         </div>
       </Card>
-      <div className="mt-5">
         <Table keyField="UserId" rows={rows} columns={[
           { label: 'User Name', key: 'UserName' },
           { label: 'Full Name', key: 'FullName' },
@@ -91,7 +90,6 @@ export default function UserMaster() {
           { label: 'Active', render: (r) => (r.IsActive ? <Badge color="green">Active</Badge> : <Badge color="red">Inactive</Badge>) },
           { label: '', className: 'text-right', render: (r) => <Button size="sm" variant="ghost" icon={Pencil} onClick={() => setF({ ...r, Password: '' })} /> },
         ]} />
-      </div>
     </div>
   );
 }

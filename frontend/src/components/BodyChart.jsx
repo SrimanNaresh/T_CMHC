@@ -87,10 +87,10 @@ function MiniSkel({ region, size = 20 }) {
 }
 
 /* ---------- dark viewer controls ---------- */
-const PanelTitle = ({ children }) => <div className="px-2 pb-1 pt-1.5 text-center text-[10px] font-bold uppercase tracking-[0.14em] text-ink-400">{children}</div>;
+const PanelTitle = ({ children }) => <div className="px-2 pb-1 pt-1.5 text-center lg:py-0.5 text-[10px] font-bold uppercase tracking-[0.14em] text-ink-400">{children}</div>;
 const PanelBtn = ({ active, onClick, children, label }) => (
   <button type="button" onClick={onClick} aria-pressed={!!active} aria-label={label}
-    className={`flex w-full items-center gap-2 rounded-xl border px-2 py-1 text-left text-[12px] font-medium whitespace-nowrap transition-colors ${active ? 'border-amber-200/50 bg-white/10 text-white' : 'border-transparent text-ink-200 hover:bg-white/5 hover:text-white'}`}>
+    className={`flex w-full items-center gap-2 rounded-xl border px-2 py-1 text-left text-[12px] lg:py-0.5 font-medium whitespace-nowrap transition-colors ${active ? 'border-amber-200/50 bg-white/10 text-white' : 'border-transparent text-ink-200 hover:bg-white/5 hover:text-white'}`}>
     {children}
   </button>
 );
@@ -222,7 +222,7 @@ export function BodyChartPanel({ notes, setNotes, gender, onDone }) {
             <div className="w-12 shrink-0 sm:w-36">{sexToggle}</div>
           </div>
 
-          <div className="relative h-[64vh] min-h-[420px] overflow-hidden rounded-2xl border border-ink-800 bg-[radial-gradient(ellipse_at_50%_28%,#2b3243_0%,#161b26_55%,#0b0e14_100%)]"
+          <div className="relative h-[64vh] min-h-[420px] lg:h-[calc(100dvh-17.75rem)] lg:min-h-[300px] overflow-hidden rounded-2xl border border-ink-800 bg-[radial-gradient(ellipse_at_50%_28%,#2b3243_0%,#161b26_55%,#0b0e14_100%)]"
             onMouseLeave={() => setHover(null)}>
             {(
               <Suspense fallback={<div className="grid h-full place-items-center"><Spinner label="Loading 3D skeleton…" /></div>}>
@@ -233,7 +233,7 @@ export function BodyChartPanel({ notes, setNotes, gender, onDone }) {
             )}
 
             {/* left panel: region + colour */}
-            <div className="absolute left-3 top-3 z-10 hidden w-[134px] rounded-2xl border border-white/10 bg-ink-900/75 p-1.5 shadow-xl backdrop-blur lg:block">
+            <div className="absolute left-3 top-2 z-10 hidden w-[134px] max-h-[calc(100%-1rem)] overflow-y-auto no-scrollbar rounded-2xl border border-white/10 bg-ink-900/75 p-1.5 shadow-xl backdrop-blur lg:block">
               <PanelTitle>Region</PanelTitle>
               <div className="space-y-0.5">
                 {REGIONS.map((r) => (
@@ -245,13 +245,13 @@ export function BodyChartPanel({ notes, setNotes, gender, onDone }) {
             </div>
 
             {/* right panel: view + sex + zoom */}
-            <div className="absolute right-3 top-3 z-10 hidden w-[124px] rounded-2xl border border-white/10 bg-ink-900/75 p-1.5 shadow-xl backdrop-blur lg:block">
+            <div className="absolute right-3 top-2 z-10 hidden w-[124px] max-h-[calc(100%-1rem)] overflow-y-auto no-scrollbar rounded-2xl border border-white/10 bg-ink-900/75 p-1.5 shadow-xl backdrop-blur lg:block">
               <PanelTitle>View</PanelTitle>
               <div className="space-y-0.5">
                 {viewButtons.map(([v, l]) => <PanelBtn key={v} onClick={() => goView(v)} label={l}><SkeletonIcon size={16} className="text-amber-100" /> {v}</PanelBtn>)}
                 <PanelBtn active={spin} onClick={() => setSpin((s) => !s)} label="Auto-rotate"><Rotate3d size={16} className="text-amber-100" /> Rotate</PanelBtn>
               </div>
-              <div className="mt-1.5 flex justify-center gap-0.5 border-t border-white/10 pt-1.5">
+              <div className="mt-1 flex justify-center gap-0.5 border-t border-white/10 pt-1">
                 <IconBtn icon={ZoomIn} label="Zoom in" onClick={() => viewer.current?.zoom(0.75)} />
                 <IconBtn icon={ZoomOut} label="Zoom out" onClick={() => viewer.current?.zoom(1.33)} />
                 <IconBtn icon={Maximize2} label="Reset view" onClick={() => { setRegion('all'); viewer.current?.reset(); }} />
@@ -260,7 +260,7 @@ export function BodyChartPanel({ notes, setNotes, gender, onDone }) {
                 <IconBtn icon={RotateCcw} label="Rotate left" onClick={() => viewer.current?.rotate(-45)} />
                 <IconBtn icon={RotateCw} label="Rotate right" onClick={() => viewer.current?.rotate(45)} />
               </div>
-              <div className="mx-1 my-1.5 border-t border-white/10" />
+              <div className="mx-1 my-1 border-t border-white/10" />
               <PanelTitle>Skeleton</PanelTitle>
               {sexToggle}
             </div>

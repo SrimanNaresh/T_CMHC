@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Save, RotateCcw, Copy, Pencil, Trash2, Check, Sun, Sunset, Coffee, Ticket, CalendarDays, CalendarOff, Clock } from 'lucide-react';
+import { Save, RotateCcw, Copy, Pencil, Trash2, Check, Sun, Sunset, Coffee, CalendarOff, AlertCircle } from 'lucide-react';
 import api, { errMsg } from '../../lib/api';
 import { Button, PageHeader, TimeInput12, useToast } from '../../components/ui';
 import { fClock } from '../../lib/fmt';
@@ -14,8 +14,8 @@ const FULL_DAY = { Mon: 'Monday', Tue: 'Tuesday', Wed: 'Wednesday', Thu: 'Thursd
 const TODAY = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][new Date().getDay()];
 // Icon and label for each session row.
 const ROW_LOOK = {
-  'Clinic|Morning': { icon: Sun, label: 'Morning', sub: 'Clinic', dot: 'bg-amber-100 text-amber-600' },
-  'Clinic|Evening': { icon: Sunset, label: 'Evening', sub: 'Clinic', dot: 'bg-indigo-100 text-indigo-600' },
+  'Clinic|Morning': { icon: Sun, label: 'Morning', dot: 'bg-amber-100 text-amber-600' },
+  'Clinic|Evening': { icon: Sunset, label: 'Evening', dot: 'bg-indigo-100 text-indigo-600' },
 };
 
 const toMin = (hm) => { const m = /^(\d{1,2}):(\d{2})/.exec(hm || ''); return m ? Number(m[1]) * 60 + Number(m[2]) : null; };
@@ -63,18 +63,17 @@ export default function TokenGeneration() {
   const [saved, setSaved] = useState(null);
   const [f, setF] = useState(toForm(null));
   const [busy, setBusy] = useState(false);
-  // Days unlocked with Edit. Once a schedule is saved, the other days show their timing as text (locked).
-  const [editing, setEditing] = useState([]);
-  const loadSchedule = () => api.get('/token-schedule').then((r) => { setSaved(r.data); setF(toForm(r.data)); setEditing([]); });
+  // Day open in the editor beside the week. With nothing saved yet it starts on Monday.
+  const [editDay, setEditDay] = useState(null);
+  const loadSchedule = () => api.get('/token-schedule').then((r) => { setSaved(r.data); setF(toForm(r.data)); setEditDay(r.data?.days?.length ? null : 'Mon'); });
   useEffect(() => { loadSchedule(); }, []);
 
   const set = (d, k, patch) => setF({ ...f, [d]: { ...f[d], [k]: { ...f[d][k], ...patch } } });
-  // Copy the first open day's timing of a row (e.g. Clinic Morning) to every other open day of that row.
-  const firstOn = (k) => DAYS.find((d) => f[d][k].on);
-  const openCount = (k) => DAYS.filter((d) => f[d][k].on).length;
-  const copyFirst = (k) => {
-    const src = f[firstOn(k)][k];
-    setF(Object.fromEntries(DAYS.map((d) => [d, f[d][k].on ? { ...f[d], [k]: { ...src } } : f[d]])));
+  // Copy one session of a day (e.g. Monday Morning) to every other day where that session is open.
+  const othersOpen = (d, k) => DAYS.filter((x) => x !== d && f[x][k].on).length;
+  const copySession = (d, k) => {
+    setF(Object.fromEntries(DAYS.map((x) => [x, f[x][k].on ? { ...f[x], [k]: { ...f[d][k] } } : f[x]])));
+    toast(`${d} ${ROW_LOOK[k].label} timing copied to the other open days. Save to keep it.`);
   };
 
   // Day-wise copy: one day's whole timing (every row, open or closed) onto the days picked.
@@ -86,7 +85,6 @@ export default function TokenGeneration() {
     setF(Object.fromEntries(DAYS.map((d) => [d, copyTo.includes(d)
       ? Object.fromEntries(ROWS.map((row) => [row.key, { ...src[row.key] }]))
       : f[d]])));
-    setEditing((cur) => DAYS.filter((d) => cur.includes(d) || copyTo.includes(d)));
     toast(`${copyFrom} timing copied to ${copyTo.join(', ')}. Save to keep it.`);
     setCopyFrom(null); setCopyTo([]);
   };
@@ -97,12 +95,10 @@ export default function TokenGeneration() {
     return () => document.removeEventListener('pointerdown', close);
   }, [copyFrom]);
 
-  const toggleEdit = (d) => setEditing((cur) => (cur.includes(d) ? cur.filter((x) => x !== d) : DAYS.filter((x) => x === d || cur.includes(x))));
   // Delete: the day's every session becomes closed (a holiday); Save stores it.
   const deleteDay = (d) => {
     if (!window.confirm(`Delete ${d}'s timing? Morning and Evening on ${d} become closed. Click Save to keep this.`)) return;
     setF({ ...f, [d]: Object.fromEntries(ROWS.map((row) => [row.key, { on: false, ...row.def }])) });
-    setEditing((cur) => cur.filter((x) => x !== d));
     toast(`${d} timing deleted. Save to keep it.`);
   };
 
@@ -133,227 +129,174 @@ export default function TokenGeneration() {
   const weekTotal = ROWS.reduce((n, row) => n + total(row.key), 0);
   const changed = JSON.stringify(f) !== JSON.stringify(toForm(saved));
   const hasSaved = !!saved?.days?.length;
-  const locked = (d) => hasSaved && !editing.includes(d);
+  const dayChanged = (d) => hasSaved && JSON.stringify(f[d]) !== JSON.stringify(toForm(saved)[d]);
   const dayOpen = (d) => ROWS.some((row) => f[d][row.key].on);
 
   const dayTokens = (d) => ROWS.reduce((n, row) => n + countTokens(f[d][row.key]), 0);
   const openDays = DAYS.filter(dayOpen).length;
   const iconBtn = 'inline-flex h-7 items-center gap-1 rounded-md border px-2 text-xs font-medium transition-colors';
-  // Grid for one session row: session | open switch | From | To | Break From | Break To | Min | Tokens.
-  const editCols = 'grid grid-cols-[150px_52px_repeat(4,minmax(112px,1fr))_76px_56px] items-center gap-2';
+  const rowCols = 'lg:grid lg:grid-cols-[150px_minmax(0,1fr)_minmax(0,1fr)_56px_150px] lg:items-center lg:gap-3';
 
-  const Switch = ({ on, onClick, title }) => (
-    <button type="button" role="switch" aria-checked={on} title={title} onClick={onClick}
-      className={`relative h-5 w-9 shrink-0 rounded-full transition-colors ${on ? 'bg-brand-600' : 'bg-ink-200 hover:bg-ink-300'}`}>
-      <span className={`absolute top-0.5 h-4 w-4 rounded-full bg-white shadow transition-all ${on ? 'left-[18px]' : 'left-0.5'}`} />
-    </button>
-  );
-
-  const SessionLabel = ({ row, on }) => {
-    const L = ROW_LOOK[row.key]; const Icon = L.icon;
+  // One session of a day in the week list: its timing, minutes per token and break on one line.
+  const sessionCell = (d, row) => {
+    const r = f[d][row.key]; const L = ROW_LOOK[row.key]; const Icon = L.icon;
     return (
-      <div className="flex items-center gap-2.5">
-        <span className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg ${on ? L.dot : 'bg-ink-100 text-ink-400'}`}><Icon size={15} /></span>
-        <div className="leading-tight">
-          <div className={`text-sm font-medium ${on ? 'text-ink-800' : 'text-ink-400'}`}>{L.label}</div>
-          <div className="text-11 text-ink-400">{L.sub}</div>
-        </div>
-      </div>
-    );
-  };
-
-  const TokenPill = ({ r }) => (
-    <span className={`inline-flex min-w-[44px] items-center justify-center gap-1 rounded-full px-2 py-0.5 text-sm font-semibold tabular-nums ${r.on ? 'bg-brand-50 text-brand-700' : 'text-ink-300'}`}>
-      {countTokens(r)}
-    </span>
-  );
-
-  // Locked (saved) view of one session: readable sentence-like row.
-  const viewRow = (d, row) => {
-    const r = f[d][row.key];
-    return (
-      <div key={row.key} className="grid grid-cols-[150px_1fr_auto] items-center gap-3 px-4 py-1.5 md:grid-cols-[170px_220px_1fr_110px_64px]">
-        <SessionLabel row={row} on={r.on} />
+      <div key={row.key} className="order-4 flex min-w-0 basis-full items-center gap-2 text-13 lg:order-none">
+        <Icon size={15} aria-label={L.label} className={`shrink-0 ${!r.on ? 'text-ink-300' : row.session === 'Morning' ? 'text-amber-500' : 'text-indigo-500'}`} />
         {r.on ? (
           <>
-            <div className="flex items-center gap-1.5 text-sm font-medium tabular-nums text-ink-800">
-              <Clock size={13} className="text-ink-400" /> {fClock(r.FromTime)} <span className="text-ink-300">–</span> {fClock(r.ToTime)}
-            </div>
-            <div className="hidden text-xs md:block">
-              {r.BreakFrom
-                ? <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2 py-0.5 text-amber-700"><Coffee size={11} /> Break {fClock(r.BreakFrom)} – {fClock(r.BreakTo)}</span>
-                : <span className="text-ink-300">No break</span>}
-            </div>
-            <div className="hidden text-xs text-ink-500 md:block">{r.TokenMinutes} min / token</div>
+            <span className="whitespace-nowrap font-medium tabular-nums text-ink-800">{fClock(r.FromTime)} – {fClock(r.ToTime)}</span>
+            <span className="whitespace-nowrap text-11 text-ink-500">{r.TokenMinutes} min</span>
+            {r.BreakFrom && (
+              <span title={`Break ${fClock(r.BreakFrom)} – ${fClock(r.BreakTo)}`} className="inline-flex min-h-[18px] min-w-0 items-center gap-1 rounded-full bg-amber-50 px-2 text-11 text-amber-800">
+                <Coffee size={11} className="shrink-0" /> <span className={editDay ? 'xl:hidden' : 'truncate'}>{fClock(r.BreakFrom)} – {fClock(r.BreakTo)}</span>
+              </span>
+            )}
           </>
-        ) : (
-          <div className="text-xs italic text-ink-400 md:col-span-3">Closed</div>
-        )}
-        <div className="text-right"><TokenPill r={r} /></div>
+        ) : <span className="text-12 italic text-ink-500">Closed</span>}
       </div>
     );
   };
 
-  // Editable view of one session.
-  const editRow = (d, row) => {
-    const r = f[d][row.key]; const { vt } = row;
-    // Clinic Evening may only start once that day's Morning (if open) has ended.
-    const morning = f[d]['Clinic|Morning'];
-    const eveMin = row.key === 'Clinic|Evening' && morning.on ? morning.ToTime : undefined;
-    return (
-      <div key={row.key} className={`${editCols} px-4 py-1.5`}>
-        <SessionLabel row={row} on={r.on} />
-        <Switch on={r.on} title={`${r.on ? 'Close' : 'Open'} ${[vt, row.session].filter(Boolean).join(' ')} on ${d}`} onClick={() => set(d, row.key, { on: !r.on })} />
-        {r.on ? (
-          <>
-            <TimeInput12 invalid={toMin(r.FromTime) >= toMin(r.ToTime) || (eveMin && toMin(r.FromTime) < toMin(eveMin))} min={eveMin} max={eveMin && '23:50'} value={r.FromTime}
-              onChange={(v) => set(d, row.key, { FromTime: v, ...(eveMin && toMin(r.ToTime) <= toMin(v) ? { ToTime: addMin(v, 5) } : {}) })} />
-            <TimeInput12 invalid={toMin(r.FromTime) >= toMin(r.ToTime)} min={eveMin && addMin(r.FromTime, 5)} max={eveMin && '23:55'} value={r.ToTime}
-              onChange={(v) => set(d, row.key, { ToTime: v })} />
-            <TimeInput12 optional invalid={breakBad(r)} min={r.FromTime} max={addMin(r.ToTime, -5)} value={r.BreakFrom}
-              onChange={(v) => set(d, row.key, { BreakFrom: v, ...(r.BreakTo && toMin(r.BreakTo) <= toMin(v) ? { BreakTo: addMin(v, 5) } : {}) })} />
-            <TimeInput12 optional invalid={breakBad(r)} min={addMin(r.BreakFrom || r.FromTime, 5)} max={r.ToTime} value={r.BreakTo}
-              onChange={(v) => set(d, row.key, { BreakTo: v })} />
-            <input type="number" min="5" max="240" step="5" title="Minutes per token" value={r.TokenMinutes}
-              onChange={(e) => set(d, row.key, { TokenMinutes: e.target.value })} className="input !px-1.5 text-center" />
-          </>
-        ) : (
-          <div className="col-span-5 text-xs italic text-ink-400">Closed — switch on to set timing</div>
-        )}
-        <div className="text-right"><TokenPill r={r} /></div>
+  const copyPicker = (d, up) => (
+    <div className={`absolute right-0 z-30 w-56 rounded-xl border border-ink-200 bg-white p-3 text-sm shadow-elevated ${up ? 'bottom-full mb-1.5' : 'top-full mt-1.5'}`}>
+      <div className="mb-2 text-xs font-semibold text-ink-700">Copy {FULL_DAY[d]} timing to</div>
+      <label className="flex items-center gap-2 border-b border-ink-100 pb-2 text-xs font-medium">
+        <input type="checkbox" checked={copyTo.length === DAYS.length - 1}
+          onChange={(e) => setCopyTo(e.target.checked ? DAYS.filter((x) => x !== d) : [])} /> All other days
+      </label>
+      <div className="mt-2 grid grid-cols-3 gap-1.5">
+        {DAYS.filter((x) => x !== d).map((x) => (
+          <label key={x} className={`flex cursor-pointer items-center justify-center gap-1 rounded-md border py-1 text-xs ${copyTo.includes(x) ? 'border-brand-500 bg-brand-50 font-medium text-brand-700' : 'border-ink-200 text-ink-600 hover:border-ink-300'}`}>
+            <input type="checkbox" className="sr-only" checked={copyTo.includes(x)}
+              onChange={(e) => setCopyTo(e.target.checked ? DAYS.filter((y) => y === x || copyTo.includes(y)) : copyTo.filter((y) => y !== x))} /> {x}
+          </label>
+        ))}
       </div>
-    );
-  };
-
-  const Tile = ({ icon: Icon, label, value, sub, tone }) => (
-    <div className="flex items-center gap-3 rounded-xl border border-ink-100 bg-white px-4 py-2.5 shadow-sm">
-      <span className={`flex h-10 w-10 items-center justify-center rounded-xl ${tone}`}><Icon size={19} /></span>
-      <div className="leading-tight">
-        <div className="text-11 font-medium uppercase tracking-wide text-ink-500">{label}</div>
-        <div className="text-xl font-bold tabular-nums text-ink-900">{value}<span className="ml-1 text-xs font-normal text-ink-400">{sub}</span></div>
+      <div className="mt-3 flex justify-end gap-1.5">
+        <button type="button" className="rounded-md px-2.5 py-1 text-xs text-ink-500 hover:bg-ink-50" onClick={() => setCopyFrom(null)}>Cancel</button>
+        <button type="button" disabled={!copyTo.length} onClick={applyCopy}
+          className="rounded-md bg-brand-600 px-3 py-1 text-xs font-medium text-white hover:bg-brand-700 disabled:bg-ink-200">Apply</button>
       </div>
     </div>
   );
+
+  // Editor of one session: switch, minutes per token, timing and break.
+  const editSession = (d, row) => {
+    const r = f[d][row.key]; const L = ROW_LOOK[row.key]; const Icon = L.icon;
+    // Clinic Evening may only start once that day's Morning (if open) has ended.
+    const morning = f[d]['Clinic|Morning'];
+    const eveMin = row.key === 'Clinic|Evening' && morning.on ? morning.ToTime : undefined;
+    const line = 'grid grid-cols-2 items-center gap-x-2 gap-y-0.5 sm:grid-cols-[3.25rem_minmax(0,1fr)_minmax(0,1fr)]';
+    return (
+      <div key={row.key} className="space-y-1.5 rounded-lg border border-ink-100 bg-white p-2.5">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-md ${r.on ? L.dot : 'bg-ink-100 text-ink-400'}`}><Icon size={14} /></span>
+          <span className="text-13 font-semibold text-ink-800">{L.label}</span>
+          <button type="button" role="switch" aria-checked={r.on} title={`${r.on ? 'Close' : 'Open'} ${L.label} on ${FULL_DAY[d]}`} onClick={() => set(d, row.key, { on: !r.on })}
+            className={`relative h-5 w-9 shrink-0 rounded-full transition-colors ${r.on ? 'bg-brand-600' : 'bg-ink-200 hover:bg-ink-300'}`}>
+            <span className={`absolute top-0.5 h-4 w-4 rounded-full bg-white shadow transition-all ${r.on ? 'left-[18px]' : 'left-0.5'}`} />
+          </button>
+          {r.on && othersOpen(d, row.key) > 0 && (
+            <button type="button" onClick={() => copySession(d, row.key)} title={`Use this ${L.label} timing on every open day`} className="inline-flex items-center gap-1 text-11 font-medium text-brand-700 hover:underline">
+              <Copy size={11} /> All open days
+            </button>
+          )}
+          {r.on ? (
+            <label className="ml-auto flex items-center gap-1.5 text-12 text-ink-600">
+              <input type="number" min="5" max="240" step="5" title="Minutes per token" value={r.TokenMinutes}
+                onChange={(e) => set(d, row.key, { TokenMinutes: e.target.value })} className="input !w-14 !px-1.5 text-center" /> min / token
+            </label>
+          ) : <span className="ml-auto text-12 italic text-ink-500">Closed</span>}
+        </div>
+        {r.on && (
+          <>
+            <div className={line}>
+              <span className="col-span-2 text-12 text-ink-600 sm:col-span-1">Timing</span>
+              <TimeInput12 invalid={toMin(r.FromTime) >= toMin(r.ToTime) || (eveMin && toMin(r.FromTime) < toMin(eveMin))} min={eveMin} max={eveMin && '23:50'} value={r.FromTime}
+                onChange={(v) => set(d, row.key, { FromTime: v, ...(eveMin && toMin(r.ToTime) <= toMin(v) ? { ToTime: addMin(v, 5) } : {}) })} />
+              <TimeInput12 invalid={toMin(r.FromTime) >= toMin(r.ToTime)} min={eveMin && addMin(r.FromTime, 5)} max={eveMin && '23:55'} value={r.ToTime}
+                onChange={(v) => set(d, row.key, { ToTime: v })} />
+            </div>
+            <div className={line}>
+              <span className="col-span-2 text-12 text-ink-600 sm:col-span-1">Break</span>
+              <TimeInput12 optional invalid={breakBad(r)} min={r.FromTime} max={addMin(r.ToTime, -5)} value={r.BreakFrom}
+                onChange={(v) => set(d, row.key, { BreakFrom: v, ...(r.BreakTo && toMin(r.BreakTo) <= toMin(v) ? { BreakTo: addMin(v, 5) } : {}) })} />
+              <TimeInput12 optional invalid={breakBad(r)} min={addMin(r.BreakFrom || r.FromTime, 5)} max={r.ToTime} value={r.BreakTo}
+                onChange={(v) => set(d, row.key, { BreakTo: v })} />
+            </div>
+          </>
+        )}
+      </div>
+    );
+  };
+
+  const stats = [['Open days', `${openDays} of 7`], ['Morning', total('Clinic|Morning')], ['Evening', total('Clinic|Evening')]];
 
   return (
     <div className="w-full">
       <PageHeader title="Token Generation" subtitle="Set each day's Morning and Evening timing. Patients are booked in Appointment › Booking." />
 
-      {/* Weekly summary */}
-      <div className="mb-3 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-        <Tile icon={CalendarDays} label="Open days" value={openDays} sub="of 7" tone="bg-ink-100 text-ink-600" />
-        <Tile icon={Sun} label="Morning tokens" value={total('Clinic|Morning')} sub="per week" tone="bg-amber-50 text-amber-600" />
-        <Tile icon={Sunset} label="Evening tokens" value={total('Clinic|Evening')} sub="per week" tone="bg-indigo-50 text-indigo-600" />
-        <Tile icon={Ticket} label="Total tokens" value={weekTotal} sub="per week" tone="bg-brand-50 text-brand-600" />
-      </div>
-
       <div className="card !pt-3 !pb-0">
-        <div className="mb-3 flex flex-wrap items-center gap-x-3 gap-y-1.5">
+        <div className="mb-2 flex flex-wrap items-center gap-x-5 gap-y-1">
           <h2 className="section-title mr-auto">Day-wise Token Schedule</h2>
-          {ROWS.map((row) => openCount(row.key) > 1 && (
-            <button key={row.key} type="button" onClick={() => copyFirst(row.key)}
-              className="inline-flex items-center gap-1 rounded-full border border-brand-100 bg-brand-50/60 px-2.5 py-0.5 text-11 font-medium text-brand-700 hover:shadow-sm">
-              <Copy size={11} /> {firstOn(row.key)} {ROW_LOOK[row.key].label} → all days
-            </button>
-          ))}
+          {stats.map(([label, v]) => <span key={label} className="text-12 text-ink-500">{label} <b className="ml-0.5 text-sm tabular-nums text-ink-900">{v}</b></span>)}
         </div>
 
-        <div className="space-y-2.5 form-compact [&_.input]:!min-h-[28px] [&_.input]:!py-0 [&_.input]:!leading-5">
-          {DAYS.map((d) => {
-            const isLocked = locked(d); const open = dayOpen(d); const isToday = d === TODAY;
-            return (
-              <section key={d} className={`rounded-xl border bg-white transition-shadow ${!isLocked ? 'border-amber-300 shadow-elevated ring-2 ring-amber-100' : open ? 'border-ink-200 hover:shadow-sm' : 'border-dashed border-ink-200 bg-ink-50/40'}`}>
-                {/* Day header */}
-                <header className={`flex flex-wrap items-center gap-2.5 rounded-t-xl px-4 py-2 ${open || !isLocked ? 'border-b border-ink-100 bg-gradient-to-r from-ink-50 to-white' : ''}`}>
-                  <span className={`flex h-9 w-9 flex-col items-center justify-center rounded-lg text-xs font-bold leading-none ${open ? 'bg-brand-600 text-white shadow-sm' : 'bg-ink-200 text-ink-500'}`}>{d}</span>
-                  <div className="leading-tight">
-                    <div className="flex items-center gap-2 text-sm font-semibold text-ink-800">
-                      {FULL_DAY[d]}
-                      {isToday && <span className="rounded-full bg-sky-100 px-1.5 text-10 font-semibold uppercase text-sky-700">Today</span>}
-                      {!isLocked && <span className="rounded-full bg-amber-100 px-1.5 text-10 font-semibold uppercase text-amber-700">Editing</span>}
-                    </div>
-                    <div className="text-11 text-ink-500">
-                      {open ? `${ROWS.filter((row) => f[d][row.key].on).map((row) => ROW_LOOK[row.key].label).join(' · ')}` : 'Holiday · no sessions'}
-                    </div>
+        <div className={`grid gap-4 ${editDay ? 'xl:grid-cols-[minmax(0,1fr)_25rem]' : ''}`}>
+          {/* The week, one line per day */}
+          <div className="self-start rounded-xl border border-ink-200">
+            <div className={`hidden rounded-t-xl border-b border-ink-200 bg-ink-50 px-3 py-1 text-11 font-semibold text-ink-600 ${rowCols}`}>
+              <span>Day</span><span>Morning</span><span>Evening</span><span className="text-right">Tokens</span><span />
+            </div>
+            {DAYS.map((d, i) => {
+              const open = dayOpen(d); const on = editDay === d; const bad = errors.some((e) => e.startsWith(`${d} `));
+              return (
+                <div key={d} className={`flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-ink-100 px-3 py-1 last:rounded-b-xl last:border-0 ${rowCols} ${on ? 'bg-brand-50' : 'hover:bg-ink-50/60'}`}>
+                  <span className="order-1 mr-auto flex items-center gap-1.5 text-13 font-semibold text-ink-800 lg:order-none lg:mr-0">
+                    {FULL_DAY[d]}
+                    {d === TODAY && <span className="rounded-full bg-sky-100 px-1.5 text-10 font-semibold text-sky-800">Today</span>}
+                    {bad ? <AlertCircle size={14} className="text-red-600" aria-label="Timing needs a correction" />
+                      : dayChanged(d) && <span title="Unsaved changes" className="h-2 w-2 rounded-full bg-amber-500" />}
+                  </span>
+                  {ROWS.map((row) => sessionCell(d, row))}
+                  <span className={`order-2 text-right text-sm font-bold tabular-nums lg:order-none ${open ? 'text-brand-700' : 'text-ink-300'}`}>{dayTokens(d)}</span>
+                  <div className="relative order-3 flex items-center gap-1 lg:order-none" data-copy-picker>
+                    <button type="button" onClick={() => setEditDay(on ? null : d)} title={on ? 'Close the editor' : `Edit ${FULL_DAY[d]}'s timing`}
+                      className={`${iconBtn} w-[4.25rem] justify-center ${on ? 'border-brand-600 bg-brand-600 text-white' : 'border-ink-200 bg-white text-ink-700 hover:border-ink-300 hover:bg-ink-50'}`}>
+                      {on ? <><Check size={12} /> Done</> : <><Pencil size={12} /> Edit</>}
+                    </button>
+                    <button type="button" onClick={() => openCopy(d)} title={`Copy ${FULL_DAY[d]}'s timing to other days`} aria-label={`Copy ${FULL_DAY[d]}'s timing to other days`}
+                      className={`${iconBtn} ${copyFrom === d ? 'border-brand-600 bg-brand-600 text-white' : 'border-ink-200 bg-white text-brand-700 hover:bg-brand-50'}`}><Copy size={13} /></button>
+                    {open && (
+                      <button type="button" onClick={() => deleteDay(d)} title={`Delete ${FULL_DAY[d]}'s timing (make it a holiday)`} aria-label={`Delete ${FULL_DAY[d]}'s timing`}
+                        className={`${iconBtn} border-ink-200 bg-white text-red-600 hover:border-red-200 hover:bg-red-50`}><Trash2 size={13} /></button>
+                    )}
+                    {copyFrom === d && copyPicker(d, i > 3)}
                   </div>
-                  <div className="ml-auto flex items-center gap-3">
-                    <div className="text-right leading-tight">
-                      <div className={`text-lg font-bold tabular-nums ${open ? 'text-ink-900' : 'text-ink-300'}`}>{dayTokens(d)}</div>
-                      <div className="text-10 uppercase tracking-wide text-ink-400">tokens</div>
-                    </div>
-                    <div className="relative flex items-center gap-1.5" data-copy-picker>
-                      {hasSaved && (
-                        <button type="button" onClick={() => toggleEdit(d)} title={isLocked ? `Edit ${d}'s timing` : `Lock ${d} again`}
-                          className={`${iconBtn} ${isLocked ? 'border-ink-200 bg-white text-ink-700 hover:border-ink-300 hover:bg-ink-50' : 'border-amber-500 bg-amber-500 text-white hover:bg-amber-600'}`}>
-                          {isLocked ? <><Pencil size={12} /> Edit</> : <><Check size={12} /> Done</>}
-                        </button>
-                      )}
-                      <button type="button" onClick={() => openCopy(d)} title={`Copy ${d}'s timing to other days`}
-                        className={`${iconBtn} ${copyFrom === d ? 'border-brand-600 bg-brand-600 text-white' : 'border-brand-200 bg-white text-brand-700 hover:bg-brand-50'}`}>
-                        <Copy size={12} /> Copy
-                      </button>
-                      {open && (
-                        <button type="button" onClick={() => deleteDay(d)} title={`Delete ${d}'s timing (make it a holiday)`}
-                          className={`${iconBtn} border-red-200 bg-white text-red-600 hover:bg-red-50`}>
-                          <Trash2 size={12} /> Delete
-                        </button>
-                      )}
-                      {copyFrom === d && (
-                        <div className="absolute right-0 top-full z-30 mt-1.5 w-56 rounded-xl border border-ink-200 bg-white p-3 text-sm shadow-elevated">
-                          <div className="mb-2 text-xs font-semibold text-ink-700">Copy {FULL_DAY[d]} timing to</div>
-                          <label className="flex items-center gap-2 border-b border-ink-100 pb-2 text-xs font-medium">
-                            <input type="checkbox" checked={copyTo.length === DAYS.length - 1}
-                              onChange={(e) => setCopyTo(e.target.checked ? DAYS.filter((x) => x !== d) : [])} /> All other days
-                          </label>
-                          <div className="mt-2 grid grid-cols-3 gap-1.5">
-                            {DAYS.filter((x) => x !== d).map((x) => (
-                              <label key={x} className={`flex cursor-pointer items-center justify-center gap-1 rounded-md border py-1 text-xs ${copyTo.includes(x) ? 'border-brand-500 bg-brand-50 font-medium text-brand-700' : 'border-ink-200 text-ink-600 hover:border-ink-300'}`}>
-                                <input type="checkbox" className="sr-only" checked={copyTo.includes(x)}
-                                  onChange={(e) => setCopyTo(e.target.checked ? DAYS.filter((y) => y === x || copyTo.includes(y)) : copyTo.filter((y) => y !== x))} /> {x}
-                              </label>
-                            ))}
-                          </div>
-                          <div className="mt-3 flex justify-end gap-1.5">
-                            <button type="button" className="rounded-md px-2.5 py-1 text-xs text-ink-500 hover:bg-ink-50" onClick={() => setCopyFrom(null)}>Cancel</button>
-                            <button type="button" disabled={!copyTo.length} onClick={applyCopy}
-                              className="rounded-md bg-brand-600 px-3 py-1 text-xs font-medium text-white hover:bg-brand-700 disabled:bg-ink-200">Apply</button>
-                          </div>
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                </header>
+                </div>
+              );
+            })}
+          </div>
 
-                {/* Sessions: hidden for a saved holiday, shown otherwise */}
-                {isLocked ? (
-                  open && <div className="divide-y divide-ink-100/70 py-0.5">{ROWS.map((row) => viewRow(d, row))}</div>
-                ) : (
-                  <div className="overflow-x-auto">
-                    <div className="min-w-[860px] py-1">
-                      <div className={`${editCols} px-4 pb-0.5 pt-1 text-10 font-semibold uppercase tracking-wide text-ink-400`}>
-                        <span>Session</span><span>Open</span><span>From</span><span>To</span><span>Break from</span><span>Break to</span><span>Min/token</span><span className="text-right">Tokens</span>
-                      </div>
-                      {ROWS.map((row) => editRow(d, row))}
-                    </div>
-                  </div>
-                )}
-              </section>
-            );
-          })}
+          {editDay && (
+            <section aria-label={`${FULL_DAY[editDay]} timing`} className="order-first space-y-2 self-start rounded-xl border border-brand-200 bg-brand-50/40 p-2.5 xl:order-none">
+              <div className="flex items-center justify-between px-1">
+                <h3 className="text-sm font-bold text-ink-900">{FULL_DAY[editDay]}</h3>
+                <span className="text-12 text-ink-600"><b className="tabular-nums text-ink-900">{dayTokens(editDay)}</b> tokens</span>
+              </div>
+              {ROWS.map((row) => editSession(editDay, row))}
+            </section>
+          )}
         </div>
-
-        {errors.length > 0 && (
-          <ul className="mt-3 space-y-0.5 rounded-lg border border-red-100 bg-red-50 px-3 py-2 text-xs text-red-700">
-            {errors.map((e) => <li key={e}>{e}</li>)}
-          </ul>
-        )}
 
         {/* Save bar stays in view at the bottom of the screen */}
-        <div className="sticky bottom-0 z-20 -mx-4 mt-3 flex flex-wrap items-center justify-end gap-2 rounded-b-xl border-t border-ink-100 bg-white/95 px-4 py-2.5 backdrop-blur sm:-mx-6 sm:px-6">
-          {!hasSaved && <span className="mr-auto inline-flex items-center gap-1.5 text-xs text-amber-700"><CalendarOff size={13} /> Not saved yet: save the schedule to start booking.</span>}
-          {hasSaved && changed && <span className="mr-auto text-xs font-medium text-amber-700">You have unsaved changes</span>}
+        <div className="sticky bottom-0 z-20 -mx-4 mt-3 flex flex-wrap items-center justify-end gap-2 rounded-b-xl border-t border-ink-100 bg-white/95 px-4 py-2 backdrop-blur sm:-mx-6 sm:px-6">
+          {errors.length > 0 ? <span title={errors.join('\n')} className="mr-auto inline-flex items-center gap-1.5 text-xs font-medium text-red-700"><AlertCircle size={13} /> {errors[0]}{errors.length > 1 ? ` (and ${errors.length - 1} more)` : ''}</span>
+            : !hasSaved ? <span className="mr-auto inline-flex items-center gap-1.5 text-xs text-amber-700"><CalendarOff size={13} /> Not saved yet: save the schedule to start booking.</span>
+              : changed && <span className="mr-auto text-xs font-medium text-amber-700">You have unsaved changes</span>}
           <span className="mr-2 text-sm text-ink-600">Total per week <span className="ml-1 text-lg font-bold tabular-nums text-ink-900">{weekTotal}</span> tokens</span>
-          {(changed || editing.length > 0) && <Button variant="secondary" icon={RotateCcw} onClick={() => { setF(toForm(saved)); setEditing([]); }}>Cancel</Button>}
+          {changed && <Button variant="secondary" icon={RotateCcw} onClick={() => setF(toForm(saved))}>Cancel</Button>}
           <Button icon={Save} loading={busy} onClick={save} disabled={(hasSaved && !changed) || errors.length > 0}>Save</Button>
         </div>
       </div>

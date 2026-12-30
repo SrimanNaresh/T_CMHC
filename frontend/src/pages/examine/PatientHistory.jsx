@@ -1,153 +1,123 @@
 import { useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { Search, CalendarDays, Repeat, Stethoscope, Receipt, FileText, Dumbbell, ClipboardList } from 'lucide-react';
-import { SkeletonIcon, splitBodyChart } from '../../components/BodyChart';
-import PatientImageNotes from '../../components/PatientImageNotes';
-import { AssessmentSummary, assessmentCount } from '../../components/AssessmentForm';
-import api from '../../lib/api';
-import { fDate, fTime, money } from '../../lib/fmt';
-import { Badge, Button, Card, Field, Input, PageHeader, Table } from '../../components/ui';
+import { ArrowLeft, History, X } from 'lucide-react';
+import api, { errMsg } from '../../lib/api';
+import { fDate } from '../../lib/fmt';
+import { Files } from '../../components/PatientFiles';
+import { Button, Field, Input, PageHeader, Spinner, Table, useToast } from '../../components/ui';
+import { PastVisit } from './ExamineVisit';
 
-function Section({ icon: Icon, title, count, children, empty }) {
-  return (
-    <div className="min-w-0 rounded-lg border border-ink-100 bg-ink-50/40 p-2.5">
-      <h5 className="mb-1.5 flex items-center gap-1.5 text-11 font-bold uppercase tracking-wide text-ink-500">
-        {Icon && <Icon size={13} />} {title}
-        {count > 0 && <span className="rounded-full bg-brand-600 px-1.5 text-[10px] leading-4 text-white">{count}</span>}
-      </h5>
-      {empty ? <p className="text-13 italic text-ink-400">{empty}</p> : children}
-    </div>
-  );
-}
+const ageGender = (p) => [p.Age, p.Gender].filter((v) => v !== null && v !== undefined && v !== '').join(' / ');
 
-// Everything entered in the Examine tabs for one visit, under the same headings.
-function VisitDetails({ v }) {
-  const { findings, rest } = splitBodyChart(v.AssessmentNotes);
-  const fus = v.FollowUpDates || [];
-  const n = assessmentCount(v.AssessmentData);
-  return (
-    <div className="grid gap-2.5 md:grid-cols-2">
-      {n > 0 && (
-        <div className="md:col-span-2">
-          <Section icon={ClipboardList} title="Clinical Assessment" count={n}><AssessmentSummary data={v.AssessmentData} /></Section>
-        </div>
-      )}
-      <Section icon={SkeletonIcon} title="Body Chart" count={findings.length} empty={!findings.length && 'No findings marked'}>
-        <ul className="space-y-0.5 text-13 text-ink-700">
-          {findings.map((f, i) => {
-            const [bone, ...note] = f.split(': ');
-            return <li key={i}><span className="font-semibold text-ink-800">{bone}</span>{note.length > 0 && <>: {note.join(': ')}</>}</li>;
-          })}
-        </ul>
-      </Section>
-      <Section icon={FileText} title={n > 0 ? 'Other Notes' : 'Assessment Notes'} empty={!rest && 'No assessment notes'}>
-        <p className="whitespace-pre-wrap text-13 text-ink-700">{rest}</p>
-      </Section>
-      <Section icon={Dumbbell} title="Fees" count={v.treatments.length}>
-        {v.treatments.length > 0 ? (
-          <table className="mb-1.5 w-full text-13">
-            <tbody className="divide-y divide-ink-100">
-              {v.treatments.map((t) => (
-                <tr key={t.VisitTreatmentId}>
-                  <td className="py-1 pr-2 font-medium text-ink-800">{t.TreatmentName}</td>
-                  <td className="py-1 pr-2 text-ink-500">{t.Exercise}</td>
-                  <td className="whitespace-nowrap py-1 text-right">{money(t.Fee)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        ) : <p className="mb-1.5 text-13 italic text-ink-400">No treatments</p>}
-        <div className="flex flex-wrap justify-end gap-x-3 border-t border-ink-100 pt-1.5 text-12 text-ink-500">
-          <span>Doctor fee {money(v.DoctorFee)}</span>
-          <span>Treatment {money(v.TreatmentFee)}</span>
-          <span className="font-semibold text-ink-800">Total {money(Number(v.DoctorFee || 0) + Number(v.TreatmentFee || 0))}</span>
-        </div>
-      </Section>
-      <Section icon={Repeat} title="Follow-up" count={fus.length} empty={!fus.length && 'No follow-up planned'}>
-        <div className="flex flex-wrap gap-1.5">
-          {fus.map((d) => <span key={d} className="rounded-md bg-white px-2 py-0.5 text-12 font-medium text-ink-700 ring-1 ring-ink-200">{fDate(d)}</span>)}
-        </div>
-      </Section>
-    </div>
-  );
-}
-
-// Visit-wise timeline, newest first. Used on this page and in the Examine screen's history popup.
-export function VisitTimeline({ visits }) {
-  return (
-    visits.length === 0 ? <p className="py-10 text-center text-ink-400">No visits recorded yet</p> : (
-      <ol className="relative space-y-4 border-l-2 border-brand-200 pl-6">
-        {visits.map((v, i) => (
-          <li key={v.VisitId} className="relative">
-            <span className="absolute -left-[33px] top-3 grid h-6 w-6 place-items-center rounded-full bg-brand-600 text-[11px] font-semibold text-white">{visits.length - i}</span>
-            <div className="rounded-xl border border-ink-200 bg-white p-4 shadow-sm">
-              <div className="mb-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-sm">
-                <span className="flex items-center gap-1.5 font-semibold text-ink-800"><CalendarDays size={15} /> {fDate(v.VisitDate)} <span className="font-normal text-ink-400">{fTime(v.VisitDate)}</span></span>
-                {v.DoctorName && <span className="flex items-center gap-1 text-ink-500"><Stethoscope size={14} />{v.DoctorName}</span>}
-                <span className="ml-auto">{v.BillNo ? <Badge color="green"><Receipt size={11} className="mr-1 inline" />{v.BillNo} · {money(v.NetAmount)}</Badge> : <Badge color="amber">Not billed</Badge>}</span>
-              </div>
-              <VisitDetails v={v} />
-            </div>
-          </li>
-        ))}
-      </ol>
-    )
-  );
-}
-
-export default function PatientHistory() {
-  const [params, setParams] = useSearchParams();
-  const [search, setSearch] = useState('');
-  const [found, setFound] = useState(null);
+// One patient: every completed visit, newest first, and all uploaded documents.
+function OnePatient({ id, onBack }) {
+  const toast = useToast();
   const [patient, setPatient] = useState(null);
-  const [visits, setVisits] = useState([]);
+  const [visits, setVisits] = useState(null); // null = loading
+  const [tab, setTab] = useState('visits');
+  const [all, setAll] = useState(null); // null: only the newest is open; true / false: all opened / closed
 
   useEffect(() => {
-    const id = params.get('patientId');
-    if (!id) { setPatient(null); return; }
-    api.get(`/patients/${id}`).then((r) => setPatient(r.data));
-    api.get('/visits', { params: { patientId: id } }).then((r) => setVisits(r.data));
-  }, [params]);
+    let live = true;
+    Promise.all([api.get(`/patients/${id}`), api.get('/visits', { params: { patientId: id } })])
+      .then(([p, v]) => { if (live) { setPatient(p.data); setVisits(v.data); } })
+      .catch((e) => { if (live) { toast(errMsg(e), 'error'); onBack(); } });
+    return () => { live = false; };
+  }, [id]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const find = async (e) => {
-    e.preventDefault();
-    setFound((await api.get('/patients', { params: { search } })).data);
-  };
-  const pickPatient = (p) => { setFound(null); setParams({ patientId: p.PatientId }); };
-
-  const total = visits.reduce((s, v) => s + Number(v.DoctorFee || 0) + Number(v.TreatmentFee || 0), 0);
-
+  if (!visits) return <Spinner />;
+  const first = visits[visits.length - 1];
   return (
-    <div className="w-full">
-      <PageHeader title="Patient History" subtitle="Visit-wise record of assessments, treatments and bills" />
-      <Card className="mb-4">
-        <form onSubmit={find} className="grid items-end gap-3 sm:grid-cols-[1fr_auto]">
-          <Field label="Find Patient"><Input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Patient ID, name or mobile" /></Field>
-          <Button type="submit" icon={Search}>Search</Button>
-        </form>
-        {found && (
-          <div className="mt-4">
-            <Table keyField="PatientId" rows={found} onRowClick={pickPatient} columns={[
-              { label: 'Patient ID', render: (r) => <span className="font-mono text-brand-700">{r.PatientCode}</span> },
-              { label: 'Name', key: 'Name' }, { label: 'Mobile No', key: 'MobileNo' }, { label: 'Age', key: 'Age' },
-            ]} />
+    <div className="fit">
+      <div className="mb-2 flex items-center justify-between gap-3">
+        <h2 className="min-w-0 truncate text-base font-bold text-ink-900">Patient history</h2>
+        <Button size="sm" variant="secondary" icon={ArrowLeft} onClick={onBack}>Back to list</Button>
+      </div>
+      <div className="mb-2 flex flex-wrap items-center gap-x-6 gap-y-1.5 rounded-xl border border-ink-100 bg-white px-3 py-2 shadow-card">
+        <div className="min-w-0 flex-1 basis-56 text-13 leading-snug text-ink-500">
+          <span className="mr-2 text-15 font-bold text-ink-900">{patient.Name}</span>
+          {[patient.PatientCode, ageGender(patient), patient.MobileNo].filter(Boolean).join(' · ')}
+        </div>
+        <dl className="flex gap-6">
+          {[['Visits', visits.length], ['First visit', first && fDate(first.VisitDate)], ['Last visit', first && fDate(visits[0].VisitDate)]].map(([k, v]) => (
+            <div key={k}><dt className="text-11 text-ink-500">{k}</dt><dd className="text-13 font-semibold text-ink-900">{v ?? '—'}</dd></div>
+          ))}
+        </dl>
+      </div>
+      <div className="mb-2 flex items-center justify-between gap-3">
+        <div role="tablist" aria-label="Patient history" className="flex gap-1.5">
+          {[['visits', 'Visits'], ['files', 'Documents']].map(([k, label]) => (
+            <button key={k} type="button" role="tab" aria-selected={tab === k} onClick={() => setTab(k)}
+              className={`rounded-full border px-3.5 py-1.5 text-13 font-semibold transition-colors ${tab === k ? 'border-transparent bg-gradient-to-b from-brand-900 to-teal-800 text-white' : 'border-ink-200 bg-white text-ink-800 hover:border-brand-300 hover:bg-brand-50'}`}>{label}</button>
+          ))}
+        </div>
+        {tab === 'visits' && visits.length > 1 && <button type="button" onClick={() => setAll(all !== true)} className="text-13 font-medium text-brand-700 underline underline-offset-2 hover:text-brand-900">{all ? 'Close all' : 'Open all'}</button>}
+      </div>
+      <div className="fit-box !flex-1 overflow-hidden rounded-2xl border border-ink-100 bg-white shadow-card">
+        <div role="tabpanel" className="fit-scroll flex-1 p-3 sm:p-4">
+          {tab === 'files' ? <Files id={id} /> : visits.length === 0
+            ? <p className="py-10 text-center text-13 text-ink-500">No completed visits for this patient yet.</p>
+            : <ul className="space-y-2">{visits.map((v, i) => <PastVisit key={`${v.VisitId}-${all}`} v={v} startOpen={all ?? i === 0} />)}</ul>}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// Patients with at least one completed visit, latest visit first. ?patientId= opens one of them.
+export default function PatientHistory() {
+  const toast = useToast();
+  const [params, setParams] = useSearchParams();
+  const [search, setSearch] = useState('');
+  const [rows, setRows] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const id = Number(params.get('patientId')) || null;
+
+  useEffect(() => {
+    if (id) return undefined;
+    let live = true;
+    const t = setTimeout(() => {
+      api.get('/patient-history', { params: { search: search.trim() } })
+        .then((r) => live && setRows(r.data))
+        .catch((e) => { if (live) { setRows([]); toast(errMsg(e), 'error'); } })
+        .finally(() => live && setLoading(false));
+    }, search ? 250 : 0);
+    return () => { live = false; clearTimeout(t); };
+  }, [search, id]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  if (id) return <OnePatient key={id} id={id} onBack={() => setParams({})} />;
+
+  const open = (r) => setParams({ patientId: r.PatientId });
+  return (
+    <div className="fit">
+      <PageHeader title="Patient History" subtitle="Patients with completed visits, latest first" />
+      <Table keyField="PatientId" rows={rows} loading={loading} onRowClick={open}
+        empty={search.trim() ? 'No matching patient' : 'No completed visits yet. Patients show here after their visit is completed in Examine.'}
+        top={(
+          <div className="filter-form flex items-end gap-2">
+            <Field label="Search" className="w-full sm:w-[420px]"><Input placeholder="Name, mobile or Patient ID" value={search} onChange={(e) => setSearch(e.target.value)} /></Field>
+            {search && <Button variant="secondary" icon={X} onClick={() => setSearch('')}>Clear</Button>}
           </div>
         )}
-      </Card>
-
-      {patient && (
-        <>
-          <div className="mb-4 grid gap-3 rounded-xl border border-brand-200 bg-brand-50 p-4 text-sm sm:grid-cols-5">
-            <div><div className="text-xs text-ink-500">Patient ID</div><div className="font-mono font-semibold text-brand-800">{patient.PatientCode}</div></div>
-            <div><div className="text-xs text-ink-500">Name</div><div className="font-medium">{patient.Name}</div></div>
-            <div><div className="text-xs text-ink-500">Mobile / Age</div><div>{patient.MobileNo || '—'} · {patient.Age ?? '—'} yrs</div></div>
-            <div><div className="text-xs text-ink-500">Visits</div><div className="font-semibold">{visits.length}</div></div>
-            <div><div className="text-xs text-ink-500">Total Charges</div><div className="font-semibold">{money(total)}</div></div>
-          </div>
-          <PatientImageNotes patientId={patient.PatientId} />
-          <VisitTimeline visits={visits} />
-        </>
-      )}
+        phone={(r) => (
+          <button type="button" onClick={() => open(r)} className="flex w-full items-center gap-3 px-4 py-2.5 text-left">
+            <span className="min-w-0 flex-1">
+              <span className="block truncate text-sm font-semibold text-ink-900">{r.Name}</span>
+              <span className="block truncate text-12 text-ink-500">{[r.PatientCode, r.MobileNo].filter(Boolean).join(' · ')}</span>
+            </span>
+            <span className="shrink-0 text-right text-12 text-ink-500"><b className="block font-semibold text-ink-800">{fDate(r.LastVisit)}</b>{r.VisitCount} {r.VisitCount === 1 ? 'visit' : 'visits'}</span>
+          </button>
+        )}
+        columns={[
+          { label: 'Patient ID', sort: (r) => r.PatientCode, render: (r) => <span className="font-mono text-brand-700">{r.PatientCode}</span> },
+          { label: 'Patient Name', sort: (r) => r.Name, render: (r) => <span className="font-medium">{r.Name}</span> },
+          { label: 'Age / Gender', render: (r) => ageGender(r) || <span className="text-ink-300">—</span> },
+          { label: 'Mobile No', key: 'MobileNo' },
+          { label: 'Branch', sort: (r) => r.BranchName, render: (r) => r.BranchName || <span className="text-ink-300">—</span> },
+          { label: 'Visits', sort: (r) => r.VisitCount, key: 'VisitCount' },
+          { label: 'Last Visit', sort: (r) => r.LastVisit, render: (r) => fDate(r.LastVisit) },
+          { label: '', className: 'text-right whitespace-nowrap', render: (r) => <Button size="sm" variant="secondary" icon={History} onClick={(e) => { e.stopPropagation(); open(r); }}>View history</Button> },
+        ]} />
     </div>
   );
 }

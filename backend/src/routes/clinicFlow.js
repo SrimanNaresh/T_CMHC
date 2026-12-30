@@ -4,20 +4,28 @@ import { query, h, bad, nz, num, withTransaction } from '../db/query.js';
 import { loadBill } from '../services/billPdf.js';
 import { ensureAssessmentSchema } from './assessmentOptions.js';
 import { sendTemplateToPatient } from './whatsapp.js';
+import { ensureBranchSchema, pickBranch } from './branches.js';
+import { ensureVitalSchema, VITAL_FIELDS } from './vitals.js';
 
 const router = Router();
 
 const BOOKING_SELECT = `
   SELECT b.*, p.PatientCode, p.Name AS PatientName, p.MobileNo, p.Age, p.Gender,
-         e.Name AS DoctorName, e.DoctorFee
+         e.Name AS DoctorName, e.DoctorFee,
+         br.BranchName, br.ContactNo AS BranchContactNo, br.Address AS BranchAddress
   FROM Booking b
   JOIN Patient p ON p.PatientId = b.PatientId
-  LEFT JOIN Employee e ON e.EmployeeId = b.DoctorId`;
+  LEFT JOIN Employee e ON e.EmployeeId = b.DoctorId
+  LEFT JOIN Branch br ON br.BranchId = b.BranchId`;
 
 /* ---------- Booking / Walk-in ---------- */
 router.get('/bookings', h(async (req, res) => {
   const { from, to, status = '', search = '' } = req.query;
-  res.json(await query(`${BOOKING_SELECT}
+  await ensureBranchSchema();
+  await ensureVitalSchema();
+  await ensureDraftSchema();
+  // HasVitals: the Examine list shows a patient once the vital signs are entered.
+  res.json(await query(`${BOOKING_SELECT.replace('SELECT', 'SELECT CASE WHEN EXISTS (SELECT 1 FROM VitalSign vs WHERE vs.BookingId = b.BookingId) THEN 1 ELSE 0 END AS HasVitals, CASE WHEN EXISTS (SELECT 1 FROM VisitDraft vd WHERE vd.BookingId = b.BookingId) THEN 1 ELSE 0 END AS HasDraft,')}
     WHERE (@f IS NULL OR CAST(b.ConfirmTime AS DATE) >= @f)
       AND (@t IS NULL OR CAST(b.ConfirmTime AS DATE) <= @t)
       AND (@st='' OR b.Status=@st)
@@ -37,12 +45,17 @@ router.post('/bookings', h(async (req, res) => {
       AND CAST(ConfirmTime AS DATE) = CAST(ISNULL(CAST(@w AS DATETIME), GETDATE()) AS DATE)`, { p: Number(b.PatientId), w: when });
   if (dup.length) throw bad('This patient is already confirmed for that day');
   await ensureCheckIn();
-  // Confirmed at the desk: the patient is here, so a visit for today counts as checked in now.
-  const [row] = await query(`INSERT INTO Booking (PatientId, DoctorId, BookingType, ConfirmTime, Notes, CreatedBy, CheckInTime)
-    OUTPUT INSERTED.BookingId VALUES (@p, @d, @bt, ISNULL(CAST(@w AS DATETIME), GETDATE()), @n, @u,
-      CASE WHEN CAST(ISNULL(CAST(@w AS DATETIME), GETDATE()) AS DATE) = CAST(GETDATE() AS DATE) THEN GETDATE() END)`, {
-    p: Number(b.PatientId), d: b.DoctorId ? Number(b.DoctorId) : null, bt: b.BookingType || 'Walk-in',
-    w: when, n: nz(b.Notes), u: req.user.userName,
+  // Confirmed at the desk: the patient is here, so a visit for today counts as checked in now and gets its token.
+  const row = await withTransaction(async (tx) => {
+    const next = await nextVisitToken(tx);
+    const isToday = !when || when.slice(0, 10) === next.date;
+    const [r] = await query(`INSERT INTO Booking (PatientId, DoctorId, BookingType, ConfirmTime, Notes, CreatedBy, CheckInTime, VisitTokenNo)
+      OUTPUT INSERTED.BookingId, INSERTED.VisitTokenNo VALUES (@p, @d, @bt, ISNULL(CAST(@w AS DATETIME), GETDATE()), @n, @u,
+        CASE WHEN @tn IS NOT NULL THEN GETDATE() END, @tn)`, {
+      p: Number(b.PatientId), d: b.DoctorId ? Number(b.DoctorId) : null, bt: b.BookingType || 'Walk-in',
+      w: when, n: nz(b.Notes), u: req.user.userName, tn: isToday ? next.tokenNo : null,
+    }, tx);
+    return r;
   });
   // WhatsApp message to the patient (default template unless another was picked); the visit is saved either way.
   const whatsapp = b.SendWhatsApp ? await sendTemplateToPatient(b.PatientId, b.TemplateId, row.BookingId) : null;
@@ -52,24 +65,44 @@ router.post('/bookings', h(async (req, res) => {
 /* ---------- Patient Check-in: appointments of a day, and "Confirm" = the patient has arrived ---------- */
 // Booking.CheckInTime: when the patient arrived (NULL = not yet). Status (Confirmed → Examined → Billed) is unchanged.
 let checkInReady = null;
-const ensureCheckIn = () => {
+export const ensureCheckIn = () => {
   checkInReady ||= query(`
     IF COL_LENGTH('Booking', 'CheckInTime') IS NULL ALTER TABLE Booking ADD CheckInTime DATETIME NULL;
-    IF COL_LENGTH('Booking', 'VisitType') IS NULL ALTER TABLE Booking ADD VisitType NVARCHAR(20) NULL;`)
+    IF COL_LENGTH('Booking', 'VisitType') IS NULL ALTER TABLE Booking ADD VisitType NVARCHAR(20) NULL;
+    IF COL_LENGTH('Booking', 'VisitTokenNo') IS NULL
+    BEGIN
+      ALTER TABLE Booking ADD VisitTokenNo INT NULL;
+      -- Visits confirmed before this column existed: numbered in arrival order too.
+      EXEC('WITH x AS (SELECT VisitTokenNo, ROW_NUMBER() OVER (PARTITION BY CAST(CheckInTime AS DATE) ORDER BY CheckInTime, BookingId) AS n
+                       FROM Booking WHERE CheckInTime IS NOT NULL) UPDATE x SET VisitTokenNo = n');
+    END`)
     .catch((e) => { checkInReady = null; throw e; });
   return checkInReady;
 };
 
+// Two numbers on a visit: TokenNo = the token booked in advance (B-Token, tied to a time); VisitTokenNo = given to
+// every patient on Confirm, 1, 2, 3… in arrival order each day. A cancelled visit's number is not given again.
+// Locks the day's numbers, so call it inside a transaction. Returns { date, tokenNo } for today.
+async function nextVisitToken(tx) {
+  const [r] = await query(`SELECT CONVERT(CHAR(10), GETDATE(), 23) AS Dt, ISNULL(MAX(VisitTokenNo), 0) + 1 AS N
+    FROM Booking WITH (UPDLOCK, HOLDLOCK) WHERE CAST(CheckInTime AS DATE) = CAST(GETDATE() AS DATE)`, {}, tx);
+  return { date: r.Dt, tokenNo: r.N };
+}
+
 // Patients with their appointment on `date` (or, when searching, the next one on or after it).
 // No name / mobile: only patients who have an appointment that day. With name / mobile: every matching patient.
 router.get('/checkin', h(async (req, res) => {
-  await ensureCheckIn();
+  await ensureVitalSchema(); // includes ensureCheckIn
   const date = /^\d{4}-\d{2}-\d{2}$/.test(String(req.query.date || '')) ? String(req.query.date) : null;
   const n = String(req.query.name || '').trim(); const m = String(req.query.mobile || '').trim();
   const searching = !!(n || m);
   res.json(await query(`
     SELECT TOP 500 p.*, a.BookingId, a.ConfirmTime AS ApptTime, a.TokenNo, ISNULL(a.VisitType, 'Clinic') AS VisitType,
-           a.BookingType, a.Status AS BookingStatus, a.CheckInTime, e.Name AS DoctorName
+           a.VisitTokenNo, a.BookingType, a.Status AS BookingStatus, a.CheckInTime, vs.VitalId, e.Name AS DoctorName,
+           -- New patient: has not come to the clinic before this visit (missed and cancelled appointments don't count).
+           CASE WHEN EXISTS (SELECT 1 FROM Booking o WHERE o.PatientId = p.PatientId AND o.BookingId <> ISNULL(a.BookingId, 0)
+                               AND o.Status <> 'Cancelled' AND (o.CheckInTime IS NOT NULL OR o.Status <> 'Confirmed')
+                               AND o.ConfirmTime < ISNULL(a.ConfirmTime, '99991231')) THEN 0 ELSE 1 END AS IsNewPatient
     FROM Patient p
     OUTER APPLY (SELECT TOP 1 b.* FROM Booking b
                  WHERE b.PatientId = p.PatientId AND b.Status <> 'Cancelled'
@@ -77,6 +110,7 @@ router.get('/checkin', h(async (req, res) => {
                    AND (@srch = 1 OR CAST(b.ConfirmTime AS DATE) = ISNULL(CAST(@d AS DATE), CAST(GETDATE() AS DATE)))
                  ORDER BY b.ConfirmTime) a
     LEFT JOIN Employee e ON e.EmployeeId = a.DoctorId
+    LEFT JOIN VitalSign vs ON vs.BookingId = a.BookingId
     WHERE p.IsActive = 1
       AND (@srch = 1 OR a.BookingId IS NOT NULL)
       AND (@n = '' OR p.Name LIKE '%'+@n+'%')
@@ -85,7 +119,7 @@ router.get('/checkin', h(async (req, res) => {
   { d: date, n, m, srch: searching ? 1 : 0 }));
 }));
 
-// Confirm: marks today's appointment as arrived (checked in).
+// Confirm: marks today's appointment as arrived (checked in) and gives the visit its token.
 router.put('/bookings/:id/checkin', h(async (req, res) => {
   await ensureCheckIn();
   const id = Number(req.params.id);
@@ -95,7 +129,13 @@ router.put('/bookings/:id/checkin', h(async (req, res) => {
   if (bk.Status === 'Cancelled') throw bad('This appointment was cancelled');
   if (bk.CheckInTime) throw bad('Already confirmed');
   if (!bk.IsToday) throw bad("Only today's appointments can be confirmed");
-  const [row] = await query('UPDATE Booking SET CheckInTime=GETDATE() OUTPUT INSERTED.CheckInTime WHERE BookingId=@id', { id });
+  const row = await withTransaction(async (tx) => {
+    const { tokenNo } = await nextVisitToken(tx);
+    const [r] = await query(`UPDATE Booking SET CheckInTime=GETDATE(), VisitTokenNo=@tn
+      OUTPUT INSERTED.CheckInTime, INSERTED.VisitTokenNo WHERE BookingId=@id AND CheckInTime IS NULL`, { id, tn: tokenNo }, tx);
+    if (!r) throw bad('Already confirmed'); // another desk was faster
+    return r;
+  });
   const whatsapp = req.body?.SendWhatsApp ? await sendTemplateToPatient(bk.PatientId, req.body.TemplateId, id) : null;
   res.json({ ...row, whatsapp });
 }));
@@ -104,6 +144,9 @@ router.put('/bookings/:id/cancel', h(async (req, res) => {
   const [bk] = await query('SELECT Status FROM Booking WHERE BookingId=@id', { id: Number(req.params.id) });
   if (!bk) throw bad('Not found', 404);
   if (bk.Status !== 'Confirmed') throw bad(`Cannot cancel a booking that is already ${bk.Status}`);
+  await ensureVitalSchema();
+  const [taken] = await query('SELECT VitalId FROM VitalSign WHERE BookingId=@id', { id: Number(req.params.id) });
+  if (taken) throw bad('Vital signs are already entered for this visit, so it can no longer be cancelled');
   await query(`UPDATE Booking SET Status='Cancelled' WHERE BookingId=@id`, { id: Number(req.params.id) });
   res.json({ ok: true });
 }));
@@ -267,6 +310,7 @@ router.get('/tokens', h(async (req, res) => {
   const date = validDate(req.query.date);
   const day = DAY_NAMES[new Date(`${date}T00:00:00Z`).getUTCDay()];
   const all = await loadDaySchedules();
+  await ensureBranchSchema();
   const booked = await query(`${BOOKING_SELECT.replace('SELECT', "SELECT CONVERT(VARCHAR(5), b.ConfirmTime, 108) AS TokenTime, ISNULL(b.VisitType, 'Clinic') AS TokenVisitType,")}
     WHERE CAST(b.ConfirmTime AS DATE)=@dt AND b.TokenNo IS NOT NULL AND b.Status<>'Cancelled'`, { dt: date });
   // Per visit type: that day's tokens. A type with no timing that day shows no free tokens; tokens already
@@ -330,12 +374,13 @@ router.post('/tokens', h(async (req, res) => {
     if (!d) throw bad('Doctor not found');
     doctorId = d.EmployeeId;
   }
+  const branchId = await pickBranch(b.BranchId);
   const row = await withTransaction(async (tx) => {
     await claimToken(tx, date, vt, slot);
     await oneTokenPerDay(tx, b.PatientId, date);
-    const [r] = await query(`INSERT INTO Booking (PatientId, DoctorId, BookingType, ConfirmTime, Notes, CreatedBy, TokenNo, VisitType)
-      OUTPUT INSERTED.BookingId VALUES (@p, @d, @bt, CAST(@w AS DATETIME), @n, @u, @tn, @vt)`, {
-      p: Number(b.PatientId), d: doctorId, bt: b.BookingType || 'Booking', w: `${date} ${slot.Time}`, n: nz(b.Notes), u: req.user.userName, tn: slot.TokenNo, vt,
+    const [r] = await query(`INSERT INTO Booking (PatientId, DoctorId, BookingType, ConfirmTime, Notes, CreatedBy, TokenNo, VisitType, BranchId)
+      OUTPUT INSERTED.BookingId VALUES (@p, @d, @bt, CAST(@w AS DATETIME), @n, @u, @tn, @vt, @br)`, {
+      p: Number(b.PatientId), d: doctorId, bt: b.BookingType || 'Booking', w: `${date} ${slot.Time}`, n: nz(b.Notes), u: req.user.userName, tn: slot.TokenNo, vt, br: branchId,
     }, tx);
     return r;
   });
@@ -351,6 +396,7 @@ router.put('/bookings/:id/move', h(async (req, res) => {
   if (!bk) throw bad('Not found', 404);
   if (bk.Status !== 'Confirmed') throw bad(`Cannot change a booking that is already ${bk.Status}`);
   const { date, vt, slot } = await wantedSlot(req.body || {});
+  await ensureBranchSchema();
   await withTransaction(async (tx) => {
     await claimToken(tx, date, vt, slot, id);
     await oneTokenPerDay(tx, bk.PatientId, date, id);
@@ -500,6 +546,53 @@ router.delete('/follow-up-options/:id', h(async (req, res) => {
 }));
 
 /* ---------- Examine ---------- */
+// "Save draft": what the doctor has entered so far, kept apart from Visit so that an unfinished visit
+// never counts as examined (dashboard, history, billing, follow-ups). Removed when the visit is completed.
+let draftReady = null;
+const ensureDraftSchema = () => {
+  draftReady ||= query(`
+    IF NOT EXISTS (SELECT * FROM sysobjects WHERE name='VisitDraft' AND xtype='U')
+    CREATE TABLE VisitDraft (
+        BookingId INT NOT NULL PRIMARY KEY CONSTRAINT FK_VisitDraft_Booking REFERENCES Booking(BookingId),
+        Data      NVARCHAR(MAX) NOT NULL,
+        SavedBy   NVARCHAR(100) NULL,
+        SavedAt   DATETIME NOT NULL DEFAULT GETDATE()
+    );`).catch((e) => { draftReady = null; throw e; });
+  return draftReady;
+};
+
+router.get('/bookings/:id/draft', h(async (req, res) => {
+  await ensureDraftSchema();
+  const [d] = await query('SELECT Data, SavedBy, SavedAt FROM VisitDraft WHERE BookingId=@id', { id: Number(req.params.id) || 0 });
+  res.json(d ? { ...d, Data: JSON.parse(d.Data) } : { Data: null });
+}));
+
+router.put('/bookings/:id/draft', h(async (req, res) => {
+  await ensureDraftSchema();
+  const id = Number(req.params.id) || 0;
+  const data = req.body?.Data;
+  if (!data || typeof data !== 'object' || Array.isArray(data)) throw bad('Nothing to save');
+  const json = JSON.stringify(data);
+  if (json.length > 200000) throw bad('The draft is too long');
+  await withTransaction(async (tx) => {
+    const [bk] = await query('SELECT Status FROM Booking WITH (UPDLOCK) WHERE BookingId=@id', { id }, tx);
+    if (!bk) throw bad('Booking not found', 404);
+    if (bk.Status !== 'Confirmed') throw bad(`This visit is already ${bk.Status}`);
+    await query(`UPDATE VisitDraft SET Data=@j, SavedBy=@u, SavedAt=GETDATE() WHERE BookingId=@id;
+      IF @@ROWCOUNT = 0 INSERT INTO VisitDraft (BookingId, Data, SavedBy) VALUES (@id, @j, @u);`, { id, j: json, u: req.user.userName }, tx);
+  });
+  res.json({ ok: true });
+}));
+
+// Medicine names used in earlier prescriptions, most used first (suggestions while typing).
+router.get('/medicines', h(async (req, res) => {
+  await ensureAssessmentSchema();
+  const rows = await query(`SELECT TOP 500 x.Name FROM Visit v
+    CROSS APPLY OPENJSON(CASE WHEN ISJSON(v.AssessmentData)=1 THEN v.AssessmentData END, '$.prescription') WITH (Name NVARCHAR(200) '$.medicine') x
+    WHERE x.Name <> '' GROUP BY x.Name ORDER BY COUNT(*) DESC, x.Name`);
+  res.json(rows.map((r) => r.Name));
+}));
+
 // The structured Assessment Notes form (histories, observation, palpation, examination, special tests)
 // arrives as an object and is kept as JSON in Visit.AssessmentData.
 function assessmentData(v) {
@@ -542,6 +635,7 @@ router.post('/visits', h(async (req, res) => {
   const dates = followUpDates(b);
   const ad = assessmentData(b.AssessmentData);
   await ensureAssessmentSchema();
+  await ensureDraftSchema();
   const out = await withTransaction(async (tx) => {
     if (b.BookingId) {
       const [bk] = await query('SELECT Status FROM Booking WITH (UPDLOCK) WHERE BookingId=@id', { id: Number(b.BookingId) }, tx);
@@ -562,7 +656,7 @@ router.post('/visits', h(async (req, res) => {
         e: nz(t.Exercise), f: num(t.Fee),
       }, tx);
     }
-    if (b.BookingId) await query(`UPDATE Booking SET Status='Examined' WHERE BookingId=@id`, { id: Number(b.BookingId) }, tx);
+    if (b.BookingId) await query(`UPDATE Booking SET Status='Examined' WHERE BookingId=@id; DELETE FROM VisitDraft WHERE BookingId=@id`, { id: Number(b.BookingId) }, tx);
     return v;
   });
   res.json(out);
@@ -613,9 +707,13 @@ router.get('/visits', h(async (req, res) => {
   const { patientId } = req.query;
   if (!patientId) throw bad('patientId is required');
   await ensureAssessmentSchema();
+  await ensureVitalSchema();
   const visits = await query(`
-    SELECT v.*, e.Name AS DoctorName, bl.BillId, bl.BillNo, bl.NetAmount
+    SELECT v.*, e.Name AS DoctorName, bl.BillId, bl.BillNo, bl.NetAmount, bk.VisitTokenNo, bk.BookingType,
+      ${VITAL_FIELDS.map((k) => `vs.${k}`).join(', ')}
     FROM Visit v
+    LEFT JOIN Booking bk ON bk.BookingId=v.BookingId
+    LEFT JOIN VitalSign vs ON vs.BookingId=v.BookingId
     LEFT JOIN Employee e ON e.EmployeeId=v.DoctorId
     LEFT JOIN Bill bl ON bl.VisitId=v.VisitId
     WHERE v.PatientId=@p ORDER BY v.VisitDate DESC`, { p: Number(patientId) });
@@ -629,31 +727,47 @@ router.get('/visits', h(async (req, res) => {
   })));
 }));
 
-/* ---------- Billing ---------- */
-// Unbilled visits. ?date=YYYY-MM-DD limits it to that day's visits (the Billing screen sends today).
-router.get('/billing/pending', h(async (req, res) => {
-  const date = nz(req.query.date) || null;
-  if (date && !/^\d{4}-\d{2}-\d{2}$/.test(date)) throw bad('Invalid date');
+// Patient History: patients with at least one completed visit, latest visit first.
+router.get('/patient-history', h(async (req, res) => {
+  await ensureBranchSchema();
   res.json(await query(`
-    SELECT v.VisitId, v.VisitDate, v.PatientId, v.DoctorFee, v.TreatmentFee, p.PatientCode, p.Name AS PatientName,
+    SELECT TOP 500 p.PatientId, p.PatientCode, p.Name, p.Age, p.Gender, p.MobileNo, b.BranchName, v.VisitCount, v.LastVisit
+    FROM Patient p
+    JOIN (SELECT PatientId, COUNT(*) AS VisitCount, MAX(VisitDate) AS LastVisit FROM Visit GROUP BY PatientId) v ON v.PatientId=p.PatientId
+    LEFT JOIN Branch b ON b.BranchId=p.BranchId
+    WHERE p.IsActive=1
+      AND (@s='' OR p.Name LIKE '%'+@s+'%' OR p.MobileNo LIKE '%'+@s+'%' OR p.PatientCode LIKE '%'+@s+'%')
+    ORDER BY v.LastVisit DESC, p.PatientId DESC`, { s: String(req.query.search || '').trim() }));
+}));
+
+/* ---------- Billing ---------- */
+// Unbilled visits. ?from= and ?to= (YYYY-MM-DD) limit it to the visits of those days; ?search= name, mobile or Patient ID.
+router.get('/billing/pending', h(async (req, res) => {
+  const { from, to, search = '' } = req.query;
+  for (const d of [from, to]) if (d && !/^\d{4}-\d{2}-\d{2}$/.test(d)) throw bad('Invalid date');
+  res.json(await query(`
+    SELECT TOP 500 v.VisitId, v.VisitDate, v.PatientId, v.DoctorFee, v.TreatmentFee, p.PatientCode, p.Name AS PatientName,
            p.MobileNo, e.Name AS DoctorName
     FROM Visit v JOIN Patient p ON p.PatientId=v.PatientId
     LEFT JOIN Employee e ON e.EmployeeId=v.DoctorId
-    WHERE v.IsBilled=0 AND (@d IS NULL OR CAST(v.VisitDate AS DATE) = @d)
-    ORDER BY v.VisitDate DESC`, { d: date }));
+    WHERE v.IsBilled=0 AND (@f IS NULL OR CAST(v.VisitDate AS DATE) >= @f) AND (@t IS NULL OR CAST(v.VisitDate AS DATE) <= @t)
+      AND (@s='' OR p.Name LIKE '%'+@s+'%' OR p.MobileNo LIKE '%'+@s+'%' OR p.PatientCode LIKE '%'+@s+'%')
+    ORDER BY v.VisitDate DESC`, { f: nz(from) || null, t: nz(to) || null, s: String(search).trim() }));
 }));
 
 router.post('/bills', h(async (req, res) => {
   const b = req.body || {};
   if (!b.PatientId) throw bad('Select a patient');
   const df = num(b.DoctorFee), tf = num(b.TreatmentFee), disc = num(b.Discount);
+  if (df < 0 || tf < 0 || disc < 0) throw bad('Amounts cannot be less than zero');
   const net = df + tf - disc;
   if (net < 0) throw bad('Discount cannot exceed the total');
   const out = await withTransaction(async (tx) => {
     if (b.VisitId) {
-      const [v] = await query('SELECT IsBilled, BookingId FROM Visit WITH (UPDLOCK) WHERE VisitId=@id', { id: Number(b.VisitId) }, tx);
+      const [v] = await query('SELECT IsBilled, BookingId, PatientId FROM Visit WITH (UPDLOCK) WHERE VisitId=@id', { id: Number(b.VisitId) }, tx);
       if (!v) throw bad('Visit not found', 404);
       if (v.IsBilled) throw bad('This visit is already billed');
+      if (v.PatientId !== Number(b.PatientId)) throw bad('This visit belongs to another patient');
       await query('UPDATE Visit SET IsBilled=1 WHERE VisitId=@id', { id: Number(b.VisitId) }, tx);
       if (v.BookingId) await query(`UPDATE Booking SET Status='Billed' WHERE BookingId=@id`, { id: v.BookingId }, tx);
     }
@@ -673,7 +787,7 @@ router.get('/bills', h(async (req, res) => {
     SELECT bl.*, p.PatientCode, p.Name AS PatientName, p.MobileNo
     FROM Bill bl JOIN Patient p ON p.PatientId=bl.PatientId
     WHERE (@f IS NULL OR CAST(bl.BillDate AS DATE) >= @f) AND (@t IS NULL OR CAST(bl.BillDate AS DATE) <= @t)
-      AND (@s='' OR p.Name LIKE '%'+@s+'%' OR p.MobileNo LIKE '%'+@s+'%' OR bl.BillNo LIKE '%'+@s+'%')
+      AND (@s='' OR p.Name LIKE '%'+@s+'%' OR p.MobileNo LIKE '%'+@s+'%' OR p.PatientCode LIKE '%'+@s+'%' OR bl.BillNo LIKE '%'+@s+'%')
     ORDER BY bl.BillId DESC`, { f: nz(from) || null, t: nz(to) || null, s: String(search).trim() }));
 }));
 
@@ -684,9 +798,12 @@ router.get('/bills/:id', h(async (req, res) => {
 }));
 
 /* ---------- Dashboard ---------- */
+// Revenue is sent only to people who can open Patient Bill (NULL for everyone else).
 router.get('/dashboard', h(async (req, res) => {
   const [r] = await query(`
     DECLARE @today DATE = CAST(GETDATE() AS DATE);
+    DECLARE @month DATE = DATEADD(DAY, 1 - DAY(@today), @today);
+    DECLARE @money BIT = CASE WHEN @role = 'Admin' OR EXISTS (SELECT 1 FROM MenuAccess WHERE UserId=@uid AND ScreenKey='billing') THEN 1 ELSE 0 END;
     SELECT
       (SELECT COUNT(*) FROM Patient WHERE IsActive=1) AS TotalPatients,
       (SELECT COUNT(*) FROM Patient WHERE IsActive=1 AND CAST(CreatedAt AS DATE)=@today) AS NewPatients,
@@ -695,8 +812,12 @@ router.get('/dashboard', h(async (req, res) => {
       (SELECT COUNT(*) FROM Visit WHERE CAST(VisitDate AS DATE)=@today) AS Examined,
       (SELECT COUNT(*) FROM VisitFollowUp f JOIN Visit v ON v.VisitId=f.VisitId WHERE f.FollowUpDate=@today
          AND NOT EXISTS (SELECT 1 FROM Visit v2 WHERE v2.PatientId=v.PatientId AND v2.VisitId>v.VisitId)) AS FollowUpsToday,
-      (SELECT ISNULL(SUM(NetAmount),0) FROM Bill WHERE CAST(BillDate AS DATE)=@today) AS TodayCollection,
-      (SELECT COUNT(*) FROM Visit WHERE IsBilled=0) AS PendingBills`);
+      (SELECT COUNT(*) FROM Employee WHERE IsActive=1) AS TotalStaff,
+      (SELECT COUNT(*) FROM AppUser WHERE IsActive=1) AS TotalUsers,
+      CASE WHEN @money=1 THEN (SELECT ISNULL(SUM(NetAmount),0) FROM Bill WHERE CAST(BillDate AS DATE)=@today) END AS TodayCollection,
+      CASE WHEN @money=1 THEN (SELECT ISNULL(SUM(NetAmount),0) FROM Bill WHERE BillDate >= @month AND BillDate < DATEADD(MONTH, 1, @month)) END AS MonthCollection,
+      (SELECT COUNT(*) FROM Visit WHERE IsBilled=0) AS PendingBills`,
+  { uid: Number(req.user.id), role: String(req.user.role || '') });
   res.json(r);
 }));
 

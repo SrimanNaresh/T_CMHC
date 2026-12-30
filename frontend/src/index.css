@@ -26,6 +26,13 @@
   @media (min-width: 1920px) {
     html { font-size: 20px; }
   }
+  /* Low laptop screens: slightly smaller, so each screen still fits without scrolling. */
+  @media (min-width: 1024px) and (max-height: 640px) {
+    html { font-size: 17px; }
+  }
+  @media (min-width: 1024px) and (max-height: 600px) {
+    html { font-size: 16px; }
+  }
   body {
     @apply bg-ink-50 text-ink-800 antialiased;
     /* A faint brand / teal wash in the corners behind every screen. */
@@ -176,6 +183,37 @@
   }
 }
 
+/* Fit to screen: on computers a page marked .fit is exactly as tall as the free
+   space, so the page itself never scrolls. A list (.card-flush) or .fit-box
+   shrinks when it is long and scrolls inside, with its heading row in view.
+   Phones and very short windows scroll normally. */
+@media (min-width: 1024px) and (min-height: 540px) {
+  main > div:has(> .fit) { height: 100%; }
+  .fit { height: 100%; display: flex; flex-direction: column; }
+  .fit > * { flex: none; }
+  .fit > .card-flush,
+  .fit > .fit-box { flex: 0 1 auto; min-height: 8rem; display: flex; flex-direction: column; }
+  .fit > .card-flush > .overflow-x-auto,
+  .fit .fit-scroll { min-height: 0; overflow-y: auto; }
+  .fit > .card-flush .table > thead > tr > th { position: sticky; top: 0; z-index: 5; background: #f5f7fa; }
+  .fit > .fit-grid { flex: 1 1 0; min-height: 0; grid-template-rows: minmax(0, 1fr); }
+  .fit > .fit-grid > * { max-height: 100%; overflow-y: auto; }
+}
+
+/* Slim scrollbar for lists that scroll inside a card. */
+.fit-scroll { scrollbar-width: thin; scrollbar-color: #d4d9e1 transparent; }
+
+/* Message box of a WhatsApp template: takes the height that is left on the screen. */
+@media (min-width: 1024px) {
+  .wa-message { height: clamp(6.5rem, calc(100vh - 28rem), 24rem); resize: none; }
+}
+
+/* Branch map: takes the height left on the screen under the other boxes. */
+.branch-map { height: 16rem; }
+@media (min-width: 1024px) {
+  .branch-map { height: clamp(9rem, calc(100vh - 27.25rem), 26rem); }
+}
+
 /* Menu drop-downs unfold downward from just under the menu bar. */
 @keyframes menu-down {
   from { opacity: 0; transform: translateY(-8px) scaleY(0.96); }
@@ -212,6 +250,21 @@
 .fab-halo { animation: fab-halo 1.8s ease-out 0.6s 3 both; }
 @media (prefers-reduced-motion: reduce) {
   .menu-pop, .menu-fade, .menu-item-in, .menu-slide-fwd, .menu-slide-back, .menu-title-in, .fab-halo { animation: none !important; }
+}
+
+/* Top menu: the bar settles in, the highlight glides to the open section with a sweep of light,
+   and an icon hops when its section is pointed at or opened. */
+@keyframes nav-bar-in { from { opacity: 0; transform: translateY(-14px) scale(0.97); } to { opacity: 1; transform: none; } }
+.nav-bar-in { animation: nav-bar-in 0.5s cubic-bezier(0.2, 0.9, 0.3, 1.15) both; }
+.nav-glide { transition: transform 0.45s cubic-bezier(0.3, 1.25, 0.5, 1), width 0.45s cubic-bezier(0.3, 1.1, 0.5, 1); }
+@keyframes nav-shine { from { transform: translateX(-120%) skewX(-18deg); } to { transform: translateX(420%) skewX(-18deg); } }
+.nav-shine { background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.45), transparent); animation: nav-shine 0.9s ease-out 0.3s both; }
+@keyframes nav-hop { 0%, 100% { transform: none; } 35% { transform: translateY(-3px) scale(1.18) rotate(-8deg); } 70% { transform: translateY(1px) scale(0.96) rotate(4deg); } }
+.nav-item:hover .nav-icon, .nav-item:focus-visible .nav-icon, .nav-item[aria-expanded='true'] .nav-icon { animation: nav-hop 0.45s ease-out; }
+@media (prefers-reduced-motion: reduce) {
+  .nav-bar-in, .nav-shine, .nav-item .nav-icon, .menu-drop { animation: none !important; }
+  .nav-shine { display: none; }
+  .nav-glide { transition: none; }
 }
 
 /* Toast messages drop in. */

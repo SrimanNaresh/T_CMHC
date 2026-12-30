@@ -72,10 +72,10 @@ export default function FollowUp() {
   const shown = q.status ? rows.filter((r) => r.FollowUpStatus === q.status) : rows;
 
   return (
-    <div>
+    <div className="fit">
       <PageHeader title="Follow-up Schedule" subtitle="Patients whose follow-up date (set during examination) falls in the selected range" />
-      <Card className="mb-4">
-        <form onSubmit={(e) => { e.preventDefault(); load(); }} className="filter-form grid items-end gap-3 sm:grid-cols-[160px_160px_160px_auto_auto]">
+      <Card className="mb-3 !pb-4 !pt-3">
+        <form onSubmit={(e) => { e.preventDefault(); load(); }} className="filter-form grid items-end justify-start max-sm:justify-stretch gap-3 sm:grid-cols-[160px_160px_160px_auto_auto]">
           <Field label="Follow-up From"><Input type="date" value={q.from} onChange={(e) => setQ({ ...q, from: e.target.value })} /></Field>
           <Field label="Follow-up To"><Input type="date" value={q.to} onChange={(e) => setQ({ ...q, to: e.target.value })} /></Field>
           <Field label="Status">

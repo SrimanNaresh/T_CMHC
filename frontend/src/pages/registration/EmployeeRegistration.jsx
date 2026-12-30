@@ -25,21 +25,20 @@ export default function EmployeeRegistration() {
   };
 
   return (
-    <div className="w-full">
+    <div className="fit w-full">
       <PageHeader title="Staff Registration" subtitle="Reception staff and doctors." />
-      <Card title={f.EmployeeId ? `Edit ${f.Name}` : 'New Employee'}>
+      <Card className="mb-3 !pb-4" title={f.EmployeeId ? `Edit ${f.Name}` : 'New Employee'}>
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
           <Field label="Name" required><Input value={f.Name} onChange={set('Name')} /></Field>
           <Field label="Mobile No"><Input inputMode="numeric" maxLength={10} value={f.MobileNo || ''} onChange={(e) => setF({ ...f, MobileNo: e.target.value.replace(/\D/g, '') })} /></Field>
           <Field label="Type" required><Select value={f.EmpType} onChange={set('EmpType')}><option>Reception</option><option>Doctor</option></Select></Field>
-          <Field label="Address" className="sm:col-span-full"><Textarea rows={2} value={f.Address || ''} onChange={set('Address')} /></Field>
+          <Field label="Address"><Textarea rows={1} value={f.Address || ''} onChange={set('Address')} /></Field>
         </div>
-        <div className="mt-4 flex justify-end gap-2">
+        <div className="mt-3 flex justify-end gap-2">
           {f.EmployeeId && <Button variant="secondary" icon={RotateCcw} onClick={() => setF(blank)}>Cancel</Button>}
           <Button icon={Save} loading={busy} onClick={save}>Save</Button>
         </div>
       </Card>
-      <div className="mt-5">
         <Table keyField="EmployeeId" rows={rows} columns={[
           { label: 'Name', key: 'Name' },
           { label: 'Mobile No', key: 'MobileNo' },
@@ -50,7 +49,6 @@ export default function EmployeeRegistration() {
               <Button size="sm" variant="ghost" icon={Trash2} onClick={() => del(r)} />
             </div>) },
         ]} />
-      </div>
     </div>
   );
 }

@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react';
-import { Plus, Pencil, Trash2, Star, Save, X, MessageSquareText } from 'lucide-react';
+import { Bold, Plus, Pencil, Trash2, Star, Save, X, MessageSquareText } from 'lucide-react';
 import api, { errMsg } from '../lib/api';
 import { Button, Field, Input, Textarea, useToast } from './ui';
 import { fDate, fTime, nowLocal } from '../lib/fmt';
+import { boldParts, toggleBold } from '../lib/waText';
 
 // Placeholders a template may use; they are filled in when the template is picked in the send window.
 // {date} {time} {token} {doctor} are the appointment's when sent on Confirm; otherwise today / now.
@@ -25,10 +26,22 @@ export const fillTemplate = (body, { name, clinic, date, time, token, doctor } =
     .replaceAll('{doctor}', doctor || '');
 };
 
+// WhatsApp-style bubble: *text* shows as bold, the way the patient sees it.
+function Bubble({ text, className = '' }) {
+  return (
+    <div className={`rounded-lg bg-[#efeae2] p-2 ${className}`}>
+      <p className="whitespace-pre-line break-words rounded-lg rounded-tl-none bg-white px-3 py-2 text-13 leading-relaxed text-ink-800 shadow-sm">
+        {boldParts(text).map((p, i) => (p.bold ? <b key={i}>{p.text}</b> : p.text))}
+      </p>
+    </div>
+  );
+}
+
 const blank = { TemplateId: null, Name: '', Body: '', IsDefault: false };
 
 // Clinic Master: add, edit, delete and pick the default WhatsApp message template.
-export default function WhatsAppTemplates() {
+// onCount reports how many templates there are (Clinic Profile ticks its step when there is one).
+export default function WhatsAppTemplates({ onCount }) {
   const toast = useToast();
   const [rows, setRows] = useState(null);
   const [form, setForm] = useState(null); // template being added / edited
@@ -37,6 +50,8 @@ export default function WhatsAppTemplates() {
   useEffect(() => {
     api.get('/whatsapp/templates').then((r) => setRows(r.data)).catch((e) => { setRows([]); toast(errMsg(e), 'error'); });
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => { onCount?.(rows?.length || 0); }, [rows]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const save = async (t = form) => {
     setBusy(true);
@@ -63,16 +78,39 @@ export default function WhatsAppTemplates() {
     requestAnimationFrame(() => { if (el) { el.focus(); el.setSelectionRange(at + key.length, at + key.length); } });
   };
 
+  // Bold on / off for the selected text, or the word at the cursor.
+  const bold = () => {
+    const el = document.getElementById('wa-tpl-body');
+    if (!el) return;
+    const r = toggleBold(form.Body, el.selectionStart, el.selectionEnd);
+    if (r.text.length > 4000) { toast('The message is full (4000 letters)', 'error'); return; }
+    setForm({ ...form, Body: r.text });
+    requestAnimationFrame(() => { el.focus(); el.setSelectionRange(r.start, r.end); });
+  };
+
   const editor = form && (
     <div className="rounded-xl border border-brand-200 bg-brand-50/30 p-3">
-      <div className="grid gap-3 md:grid-cols-[260px_1fr]">
-        <Field label="Template Name">
-          <Input autoFocus maxLength={100} placeholder="e.g. Thank you for contacting" value={form.Name} onChange={(e) => setForm({ ...form, Name: e.target.value })} />
-        </Field>
+      <div className="grid gap-3 md:grid-cols-[minmax(260px,1fr)_2fr]">
+        <div className="flex min-w-0 flex-col gap-2">
+          <Field label="Template Name">
+            <Input autoFocus maxLength={100} placeholder="e.g. Thank you for contacting" value={form.Name} onChange={(e) => setForm({ ...form, Name: e.target.value })} />
+          </Field>
+          {/* Fills the space beside the message box, never taller than it. */}
+          <div className="relative min-h-[6rem] flex-1">
+            <div className="flex flex-col md:absolute md:inset-0">
+              <span className="label">Preview</span>
+              {form.Body.trim() ? <Bubble text={form.Body} className="max-h-48 min-h-0 overflow-y-auto md:max-h-none md:flex-1" />
+                : <p className="flex-1 rounded-lg bg-[#efeae2] p-3 text-12 text-ink-500">The message shows here as the patient sees it.</p>}
+            </div>
+          </div>
+        </div>
         <div>
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="label !mb-0">Message</span>
             <span className="flex flex-wrap items-center gap-1 text-11 text-ink-500">
+              {/* mousedown is held back so the selected text stays selected */}
+              <button type="button" title="Bold (Ctrl+B): select the text first" aria-label="Bold" onMouseDown={(e) => e.preventDefault()} onClick={bold}
+                className="mr-2 inline-flex items-center gap-1 rounded-md border border-ink-300 bg-white px-2 py-0.5 text-12 font-bold text-ink-800 hover:border-brand-400 hover:bg-brand-50 hover:text-brand-700"><Bold size={13} strokeWidth={3} /> Bold</button>
               Insert:
               {PLACEHOLDERS.map((p) => (
                 <button key={p.key} type="button" title={p.label} onClick={() => insert(p.key)}
@@ -80,26 +118,18 @@ export default function WhatsAppTemplates() {
               ))}
             </span>
           </div>
-          <Textarea id="wa-tpl-body" className="mt-1" rows={6} onBlur={(e) => { e.target.dataset.caret = e.target.selectionStart; }} maxLength={4000} placeholder="Type the message. English and Tamil are both fine." value={form.Body} onChange={(e) => setForm({ ...form, Body: e.target.value })} />
+          <Textarea id="wa-tpl-body" className="wa-message mt-1" rows={5} onKeyDown={(e) => { if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'b') { e.preventDefault(); bold(); } }} onBlur={(e) => { e.target.dataset.caret = e.target.selectionStart; }} maxLength={4000} placeholder="Type the message. English and Tamil are both fine." value={form.Body} onChange={(e) => setForm({ ...form, Body: e.target.value })} />
           <div className="mt-0.5 flex justify-between gap-2 text-11 text-ink-400">
             <span>On Confirm, {'{date}'} {'{time}'} {'{token}'} {'{doctor}'} are the appointment&apos;s; elsewhere today&apos;s date and the current time.</span>
             <span>{form.Body.length}/4000</span>
           </div>
         </div>
       </div>
-      <div className="mt-2 flex flex-wrap items-center gap-2">
-        <label className="mr-auto flex items-center gap-2 text-13 text-ink-700">
-          <input type="checkbox" checked={!!form.IsDefault} onChange={(e) => setForm({ ...form, IsDefault: e.target.checked })} />
-          Default: the send window opens with this message
-        </label>
-        <Button variant="secondary" icon={X} onClick={() => setForm(null)}>Cancel</Button>
-        <Button icon={Save} loading={busy} disabled={!form.Name.trim() || !form.Body.trim()} onClick={() => save()}>Save Template</Button>
-      </div>
     </div>
   );
 
   return (
-    <div className="mt-5 border-t border-ink-100 pt-4">
+    <div>
       <div className="mb-3 flex flex-wrap items-center gap-2">
         <span className="grid h-7 w-7 place-items-center rounded-lg bg-brand-50 text-brand-600"><MessageSquareText size={15} /></span>
         <div className="mr-auto">
@@ -107,19 +137,26 @@ export default function WhatsAppTemplates() {
           <p className="text-12 text-ink-500">Ready-made messages staff can pick when sending WhatsApp to a patient</p>
         </div>
         {!form && <Button size="sm" icon={Plus} onClick={() => setForm(blank)}>Add Template</Button>}
+        {form && (
+          <div className="flex flex-wrap items-center gap-2">
+            <label className="mr-2 flex items-center gap-2 text-13 text-ink-700">
+              <input type="checkbox" checked={!!form.IsDefault} onChange={(e) => setForm({ ...form, IsDefault: e.target.checked })} />
+              Default: the send window opens with this message
+            </label>
+            <Button size="sm" variant="secondary" icon={X} onClick={() => setForm(null)}>Cancel</Button>
+            <Button size="sm" icon={Save} loading={busy} disabled={!form.Name.trim() || !form.Body.trim()} onClick={() => save()}>Save Template</Button>
+          </div>
+        )}
       </div>
 
-      {form && !form.TemplateId && <div className="mb-3">{editor}</div>}
-
-      {rows === null ? (
+      {/* The list steps aside while the form is open, so the screen does not scroll. */}
+      {form ? editor : rows === null ? (
         <p className="text-13 text-ink-400">Loading templates…</p>
-      ) : rows.length === 0 && !form ? (
+      ) : rows.length === 0 ? (
         <p className="rounded-lg border border-dashed border-ink-200 px-3 py-4 text-center text-13 text-ink-500">No templates yet. Click <b>Add Template</b> to create one.</p>
       ) : (
         <div className="grid gap-3 lg:grid-cols-2">
-          {rows.map((t) => (form?.TemplateId === t.TemplateId ? (
-            <div key={t.TemplateId} className="lg:col-span-2">{editor}</div>
-          ) : (
+          {rows.map((t) => (
             <article key={t.TemplateId} className={`group flex flex-col rounded-xl border bg-white p-3 transition-shadow hover:shadow-sm ${t.IsDefault ? 'border-[#25D366]/50' : 'border-ink-200'}`}>
               <header className="mb-2 flex items-center gap-2">
                 <h5 className="truncate text-13 font-semibold text-ink-800" title={t.Name}>{t.Name}</h5>
@@ -135,12 +172,9 @@ export default function WhatsAppTemplates() {
                     className="grid h-7 w-7 place-items-center rounded-md text-ink-400 hover:bg-red-50 hover:text-red-600"><Trash2 size={14} /></button>
                 </div>
               </header>
-              {/* WhatsApp-style bubble preview */}
-              <div className="flex-1 rounded-lg bg-[#efeae2] p-2">
-                <p className="max-h-48 overflow-y-auto whitespace-pre-line rounded-lg rounded-tl-none bg-white px-3 py-2 text-13 leading-relaxed text-ink-800 shadow-sm">{t.Body}</p>
-              </div>
+              <Bubble text={t.Body} className="max-h-36 flex-1 overflow-y-auto" />
             </article>
-          )))}
+          ))}
         </div>
       )}
     </div>

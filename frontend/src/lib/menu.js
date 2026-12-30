@@ -1,6 +1,6 @@
 import {
   Building2, CalendarClock, Users, ShieldCheck, UserPlus, List, Briefcase, CheckCircle2,
-  ClipboardList, Repeat, LayoutDashboard, Settings, CalendarCheck, Ticket, CalendarPlus,
+  Repeat, LayoutDashboard, Settings, CalendarCheck, Ticket, CalendarPlus, HeartPulse, Stethoscope, ClipboardPen, History, Receipt, Truck,
 } from 'lucide-react';
 
 // Every screen that can be granted in Menu Access. `key` is what gets stored in MenuAccess.ScreenKey.
@@ -15,8 +15,18 @@ export const MENU = [
     { key: 'tokenGeneration', label: 'Token Generation', path: '/booking/tokens', icon: Ticket },
     { key: 'booking', label: 'Booking', path: '/booking/book', icon: CalendarPlus },
     { key: 'confirmPatient', label: 'Patient Check-in', path: '/booking/confirm', icon: CheckCircle2 },
-    { key: 'confirmList', label: 'Check-in Register', path: '/booking/list', icon: ClipboardList },
+    // Hidden on request: { key: 'confirmList', label: 'Check-in Register', path: '/booking/list', icon: ClipboardList },
+    { key: 'vitals', label: 'Vital Signs', path: '/booking/vitals', icon: HeartPulse },
     { key: 'followUp', label: 'Follow-up Schedule', path: '/booking/follow-up', icon: Repeat },
+  ] },
+  { group: 'Doctor', icon: Stethoscope, tone: 'violet', items: [
+    { key: 'examine', label: 'Examine', path: '/doctor/examine', icon: ClipboardPen },
+    { key: 'patientHistory', label: 'Patient History', path: '/doctor/history', icon: History },
+  ] },
+  // Both open the Billing screen, each on its own tab.
+  { group: 'Billing', icon: Receipt, tone: 'emerald', items: [
+    { key: 'billing', label: 'Patient Bill', path: '/billing/patient', icon: Receipt },
+    { key: 'courier', label: 'Courier', path: '/billing/courier', icon: Truck },
   ] },
   { group: 'Settings', icon: Settings, tone: 'slate', items: [
     { key: 'clinic', label: 'Clinic Profile', path: '/config/clinic', icon: Building2 },
@@ -29,8 +39,8 @@ export const MENU = [
 export const DASHBOARD = { key: 'dashboard', label: 'Dashboard', path: '/', icon: LayoutDashboard };
 export const ALL_SCREENS = MENU.flatMap((g) => g.items);
 
-// Care Multispeciality runs only Dashboard, Registration, Appointment and Settings: a screen key that
-// is not in this menu (consultation, billing, reports) is never shown, not even to an Admin.
+// Care Multispeciality runs only Dashboard, Registration, Appointment, Doctor, Billing and Settings: a screen key that
+// is not in this menu (reports) is never shown, not even to an Admin.
 const ACTIVE = new Set([DASHBOARD.key, ...ALL_SCREENS.map((i) => i.key)]);
 export const canSee = (screens, key) => ACTIVE.has(key) && (screens?.includes('*') || screens?.includes(key));
 

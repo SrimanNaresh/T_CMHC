@@ -36,7 +36,7 @@ export function Letterhead({ clinic }) {
         <div className="flex min-w-0 items-center gap-3">
           {clinic?.Logo
             ? <img src={clinic.Logo} alt="" className="h-16 w-16 shrink-0 object-contain" />
-            : <img src="/favicon.svg" alt="" className="h-16 w-16 shrink-0" />}
+            : <img src="/logo.svg" alt="" className="h-16 w-16 shrink-0" />}
           <div className="min-w-0">
             <div className="whitespace-nowrap font-display text-[20px] font-bold uppercase leading-none tracking-[0.02em] text-[#1e3a8a]">{pick(clinic, 'ClinicName')}</div>
             <div className="mt-1.5">

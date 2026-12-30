@@ -40,7 +40,7 @@ export function billHtml(bill, clinic) {
   const rows = [
     row('Doctor Fee', money(bill.DoctorFee)),
     ...(bill.treatments || []).map((t) => row(esc(t.TreatmentName), money(t.Fee), 'sub')),
-    row('Treatment Fee', money(bill.TreatmentFee)),
+    row(bill.treatments?.length ? 'Treatment Fee' : 'Medicine Fee', money(bill.TreatmentFee)),
     Number(bill.Discount) > 0 ? row('Discount', `- ${money(bill.Discount)}`) : '',
     row('Net Amount', money(bill.NetAmount), 'net'),
   ].join('');

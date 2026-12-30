@@ -16,6 +16,10 @@ export const ASSESSMENT_FIELDS = {
   crepitus: ['Absent', 'Present', 'Fine', 'Coarse'],
   endFeel: ['Normal', 'Hard', 'Soft', 'Firm', 'Empty', 'Springy block', 'Muscle spasm'],
   specialTests: ['SLR', "FABER's Test", 'Speed Test', 'Apprehension', 'Empty Can Test'],
+  // Examine › Complaints & diagnosis: the headings a text area can be opened for.
+  noteHeading: ['Chief complaints', 'Diagnosis', 'Present history', 'Past history', 'Examination notes'],
+  // Billing › Courier: courier companies.
+  courier: ['ST Courier', 'DTDC', 'Professional Couriers', 'India Post', 'Blue Dart', 'Delhivery'],
   // Patient registration: who referred the patient.
   referral: ['Doctor', 'Hospital', 'Existing Patient', 'Friend / Relative', 'Google', 'Social Media', 'Walk-in'],
 };

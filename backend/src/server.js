@@ -4,8 +4,12 @@ import dotenv from 'dotenv';
 
 import authRoutes from './routes/auth.js';
 import configRoutes from './routes/config.js';
+import branchRoutes from './routes/branches.js';
+import patientFileRoutes from './routes/patientFiles.js';
 import registrationRoutes from './routes/registration.js';
 import clinicFlowRoutes from './routes/clinicFlow.js';
+import vitalRoutes from './routes/vitals.js';
+import courierRoutes from './routes/courier.js';
 import masterDetailsRoutes from './routes/masterDetails.js';
 import assessmentOptionRoutes from './routes/assessmentOptions.js';
 import whatsappRoutes from './routes/whatsapp.js';
@@ -34,8 +38,12 @@ app.get('/api/app-info', h(async (req, res) => {
 
 app.use('/api', requireAuth);
 app.use('/api', configRoutes);
+app.use('/api', branchRoutes);
 app.use('/api', registrationRoutes);
+app.use('/api', patientFileRoutes);
 app.use('/api', clinicFlowRoutes);
+app.use('/api', vitalRoutes);
+app.use('/api', courierRoutes);
 app.use('/api', masterDetailsRoutes);
 app.use('/api', assessmentOptionRoutes);
 app.use('/api', whatsappRoutes);

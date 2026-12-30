@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { ChevronDown, Check, Plus, Trash2, Pencil, X } from 'lucide-react';
 import { inputCls } from './ui';
 
@@ -9,8 +10,10 @@ import { inputCls } from './ui';
 //   options: [{ value, label, custom?, id? }]
 //   onAdd(text) -> Promise; reject or throw with a message to show it under the list.
 //   canAdd(text) -> '' when the text can be added, otherwise a hint explaining why not.
+// alignRight: a list wider than its box grows to the left (for a box at the right edge).
 // multiple: value is an array; picking an entry ticks or unticks it and keeps the list open.
-export default function CreatableSelect({ multiple, value, options, onChange, onAdd, onDelete, onEdit, allowClear, canAdd = () => '', disabled, placeholder, id, 'aria-label': ariaLabel }) {
+// floating: the list is drawn over the page, so a scrolling card never cuts it off.
+export default function CreatableSelect({ floating, multiple, value, options, onChange, onAdd, onDelete, onEdit, allowClear, alignRight, canAdd = () => '', disabled, placeholder, id, 'aria-label': ariaLabel }) {
   const [open, setOpen] = useState(false);
   const [text, setText] = useState('');
   const [active, setActive] = useState(0);
@@ -23,6 +26,8 @@ export default function CreatableSelect({ multiple, value, options, onChange, on
   const [mode, setMode] = useState(''); // '' | 'edit' | 'delete': which row icons are showing
   const box = useRef(null);
   const input = useRef(null);
+  const menu = useRef(null);
+  const [place, setPlace] = useState(null); // floating: where the list goes
 
   const values = multiple ? (value || []).map(String) : [String(value)];
   const isOn = (o) => values.includes(String(o.value));
@@ -57,11 +62,25 @@ export default function CreatableSelect({ multiple, value, options, onChange, on
   };
   useEffect(() => {
     if (!open) return undefined;
-    const out = (e) => { if (!box.current?.contains(e.target)) close(); };
+    const out = (e) => { if (!box.current?.contains(e.target) && !menu.current?.contains(e.target)) close(); };
     document.addEventListener('pointerdown', out);
     return () => document.removeEventListener('pointerdown', out);
   }, [open]);
   useEffect(() => { setActive(0); }, [q]);
+  useLayoutEffect(() => {
+    if (!open || !floating) return undefined;
+    const put = () => {
+      const r = box.current?.getBoundingClientRect();
+      if (!r) return;
+      const below = window.innerHeight - r.bottom - 12;
+      const up = below < 220 && r.top > below;
+      setPlace({ position: 'fixed', left: r.left, width: r.width, maxHeight: Math.min(288, up ? r.top - 12 : below), ...(up ? { bottom: window.innerHeight - r.top + 4 } : { top: r.bottom + 4 }) });
+    };
+    put();
+    window.addEventListener('resize', put);
+    document.addEventListener('scroll', put, true);
+    return () => { window.removeEventListener('resize', put); document.removeEventListener('scroll', put, true); };
+  }, [open, floating]);
 
   const pick = (o) => {
     if (!multiple) { onChange(o.value); close(); input.current?.blur(); return; }
@@ -86,6 +105,106 @@ export default function CreatableSelect({ multiple, value, options, onChange, on
     }
   };
 
+  const list = open && !disabled && (
+    <div ref={menu} role="listbox" aria-multiselectable={multiple || undefined} style={floating ? place || { position: 'fixed', visibility: 'hidden' } : undefined} className={`${floating ? 'z-[55]' : `absolute ${alignRight ? 'right-0' : 'left-0'} z-30 mt-1 max-h-64 min-w-full`} overflow-y-auto rounded-lg border border-ink-200 bg-white py-1 shadow-elevated`}>
+      {shown.length === 0 && !addable && <div className="px-3 py-2 text-xs text-ink-400">No matches</div>}
+      {shown.map((o, i) => {
+        const on = isOn(o);
+        if (editing === o.value) {
+          return (
+            <div key={o.value} className="flex items-center gap-1 px-2 py-1">
+              <input autoFocus aria-label={`New name for ${o.label}`} className={`${inputCls} !h-7 !py-0 text-sm`} value={editText}
+                onChange={(e) => setEditText(e.target.value)}
+                onKeyDown={(e) => {
+                  e.stopPropagation();
+                  if (e.key === 'Enter') { e.preventDefault(); saveEdit(o); }
+                  if (e.key === 'Escape') { e.preventDefault(); setEditing(null); }
+                }} />
+              <button type="button" aria-label="Save name" title="Save" disabled={busy} onClick={() => saveEdit(o)}
+                className="grid h-6 w-6 shrink-0 place-items-center rounded text-brand-700 hover:bg-brand-50"><Check size={14} /></button>
+              <button type="button" aria-label="Cancel rename" title="Cancel" onClick={() => setEditing(null)}
+                className="grid h-6 w-6 shrink-0 place-items-center rounded text-ink-400 hover:bg-ink-100"><X size={14} /></button>
+            </div>
+          );
+        }
+        return (
+          <div key={o.value} role="option" aria-selected={on} onMouseEnter={() => setActive(i)}
+            className={`group flex items-center gap-2 px-3 py-1.5 text-sm ${i === active ? 'bg-brand-50' : ''} ${on ? 'font-semibold text-brand-800' : 'text-ink-700'}`}>
+            <button type="button" className="flex flex-1 items-center gap-2 whitespace-nowrap text-left" onClick={() => pick(o)}>
+              <span className="w-3.5 shrink-0">{on && <Check size={14} strokeWidth={3} />}</span>{o.label}
+            </button>
+            {o.custom && onEdit && mode === 'edit' && (
+              <button type="button" aria-label={`Rename ${o.label}`} title="Rename"
+                onClick={() => startEdit(o)} className="grid h-5 w-5 shrink-0 place-items-center rounded text-ink-300 hover:bg-brand-50 hover:text-brand-700">
+                <Pencil size={12} />
+              </button>
+            )}
+            {o.custom && onDelete && mode === 'delete' && (
+              <button type="button" aria-label={`Remove ${o.label} from the list`} title="Remove from the list"
+                onClick={() => onDelete(o)} className="grid h-5 w-5 shrink-0 place-items-center rounded text-ink-300 hover:bg-red-50 hover:text-red-600">
+                <Trash2 size={13} />
+              </button>
+            )}
+          </div>
+        );
+      })}
+      {addable && (
+        <div className={`border-t border-ink-100 ${shown.length ? 'mt-1 pt-1' : ''}`}>
+          <button type="button" disabled={!!hint || busy} onMouseEnter={() => setActive(shown.length)} onClick={add}
+            className={`flex w-full items-center gap-2 whitespace-nowrap px-3 py-1.5 text-left text-sm font-medium text-brand-700 disabled:cursor-not-allowed disabled:text-ink-400 ${active === shown.length ? 'bg-brand-50' : ''}`}>
+            <Plus size={14} /> {busy ? 'Adding…' : <>Add &ldquo;{text.trim()}&rdquo; to the list</>}
+          </button>
+          {hint && <div className="px-3 pb-1.5 text-11 text-ink-400">{hint}</div>}
+        </div>
+      )}
+      {(onAdd || canEdit || canDelete) && !q && (
+        <div className={`border-t border-ink-100 ${shown.length ? 'mt-1 pt-1' : ''}`}>
+          {adding && onAdd ? (
+            <div className="px-2 py-1">
+              <div className="flex items-center gap-1">
+                <input autoFocus aria-label="New entry" placeholder="New entry…" className={`${inputCls} !h-7 !py-0 text-sm`} value={newText}
+                  onChange={(e) => { setNewText(e.target.value); setError(''); }}
+                  onKeyDown={(e) => {
+                    e.stopPropagation();
+                    if (e.key === 'Enter') { e.preventDefault(); saveNew(); }
+                    if (e.key === 'Escape') { e.preventDefault(); setAdding(false); setNewText(''); }
+                  }} />
+                <button type="button" aria-label="Add to the list" title="Add" disabled={busy || !newText.trim() || !!newHint} onClick={saveNew}
+                  className="grid h-6 w-6 shrink-0 place-items-center rounded text-brand-700 hover:bg-brand-50 disabled:text-ink-300"><Check size={14} /></button>
+                <button type="button" aria-label="Cancel adding" title="Cancel" onClick={() => { setAdding(false); setNewText(''); }}
+                  className="grid h-6 w-6 shrink-0 place-items-center rounded text-ink-400 hover:bg-ink-100"><X size={14} /></button>
+              </div>
+              {newHint && <div className="pt-1 text-11 text-ink-400">{newHint}</div>}
+            </div>
+          ) : (
+            <div className="flex items-center gap-1 px-1.5">
+              {onAdd && (
+                <button type="button" onClick={() => { setAdding(true); setEditing(null); setMode(''); setError(''); }}
+                  className="flex items-center gap-1.5 whitespace-nowrap rounded px-2 py-1.5 text-sm font-medium text-brand-700 hover:bg-brand-50">
+                  <Plus size={14} /> Add new…
+                </button>
+              )}
+              <span className="flex-1" />
+              {canEdit && (
+                <button type="button" aria-pressed={mode === 'edit'} onClick={() => toggleMode('edit')}
+                  className={`flex items-center gap-1 whitespace-nowrap rounded px-2 py-1.5 text-sm font-medium ${mode === 'edit' ? 'bg-brand-600 text-white' : 'text-ink-600 hover:bg-ink-50'}`}>
+                  <Pencil size={13} /> {mode === 'edit' ? 'Done' : 'Edit'}
+                </button>
+              )}
+              {canDelete && (
+                <button type="button" aria-pressed={mode === 'delete'} onClick={() => toggleMode('delete')}
+                  className={`flex items-center gap-1 whitespace-nowrap rounded px-2 py-1.5 text-sm font-medium ${mode === 'delete' ? 'bg-red-600 text-white' : 'text-ink-600 hover:bg-red-50 hover:text-red-600'}`}>
+                  <Trash2 size={13} /> {mode === 'delete' ? 'Done' : 'Delete'}
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+      {error && <div className="px-3 py-1.5 text-11 text-red-600">{error}</div>}
+    </div>
+  );
+
   return (
     <div ref={box} className="relative">
       <input ref={input} id={id} aria-label={ariaLabel} role="combobox" aria-expanded={open} aria-autocomplete="list" autoComplete="off"
@@ -101,105 +220,7 @@ export default function CreatableSelect({ multiple, value, options, onChange, on
       )}
       <ChevronDown size={15} aria-hidden="true"
         className={`pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-ink-400 transition-transform ${open ? 'rotate-180' : ''}`} />
-      {open && !disabled && (
-        <div role="listbox" aria-multiselectable={multiple || undefined} className="absolute left-0 z-30 mt-1 max-h-64 min-w-full overflow-y-auto rounded-lg border border-ink-200 bg-white py-1 shadow-elevated">
-          {shown.length === 0 && !addable && <div className="px-3 py-2 text-xs text-ink-400">No matches</div>}
-          {shown.map((o, i) => {
-            const on = isOn(o);
-            if (editing === o.value) {
-              return (
-                <div key={o.value} className="flex items-center gap-1 px-2 py-1">
-                  <input autoFocus aria-label={`New name for ${o.label}`} className={`${inputCls} !h-7 !py-0 text-sm`} value={editText}
-                    onChange={(e) => setEditText(e.target.value)}
-                    onKeyDown={(e) => {
-                      e.stopPropagation();
-                      if (e.key === 'Enter') { e.preventDefault(); saveEdit(o); }
-                      if (e.key === 'Escape') { e.preventDefault(); setEditing(null); }
-                    }} />
-                  <button type="button" aria-label="Save name" title="Save" disabled={busy} onClick={() => saveEdit(o)}
-                    className="grid h-6 w-6 shrink-0 place-items-center rounded text-brand-700 hover:bg-brand-50"><Check size={14} /></button>
-                  <button type="button" aria-label="Cancel rename" title="Cancel" onClick={() => setEditing(null)}
-                    className="grid h-6 w-6 shrink-0 place-items-center rounded text-ink-400 hover:bg-ink-100"><X size={14} /></button>
-                </div>
-              );
-            }
-            return (
-              <div key={o.value} role="option" aria-selected={on} onMouseEnter={() => setActive(i)}
-                className={`group flex items-center gap-2 px-3 py-1.5 text-sm ${i === active ? 'bg-brand-50' : ''} ${on ? 'font-semibold text-brand-800' : 'text-ink-700'}`}>
-                <button type="button" className="flex flex-1 items-center gap-2 whitespace-nowrap text-left" onClick={() => pick(o)}>
-                  <span className="w-3.5 shrink-0">{on && <Check size={14} strokeWidth={3} />}</span>{o.label}
-                </button>
-                {o.custom && onEdit && mode === 'edit' && (
-                  <button type="button" aria-label={`Rename ${o.label}`} title="Rename"
-                    onClick={() => startEdit(o)} className="grid h-5 w-5 shrink-0 place-items-center rounded text-ink-300 hover:bg-brand-50 hover:text-brand-700">
-                    <Pencil size={12} />
-                  </button>
-                )}
-                {o.custom && onDelete && mode === 'delete' && (
-                  <button type="button" aria-label={`Remove ${o.label} from the list`} title="Remove from the list"
-                    onClick={() => onDelete(o)} className="grid h-5 w-5 shrink-0 place-items-center rounded text-ink-300 hover:bg-red-50 hover:text-red-600">
-                    <Trash2 size={13} />
-                  </button>
-                )}
-              </div>
-            );
-          })}
-          {addable && (
-            <div className={`border-t border-ink-100 ${shown.length ? 'mt-1 pt-1' : ''}`}>
-              <button type="button" disabled={!!hint || busy} onMouseEnter={() => setActive(shown.length)} onClick={add}
-                className={`flex w-full items-center gap-2 whitespace-nowrap px-3 py-1.5 text-left text-sm font-medium text-brand-700 disabled:cursor-not-allowed disabled:text-ink-400 ${active === shown.length ? 'bg-brand-50' : ''}`}>
-                <Plus size={14} /> {busy ? 'Adding…' : <>Add &ldquo;{text.trim()}&rdquo; to the list</>}
-              </button>
-              {hint && <div className="px-3 pb-1.5 text-11 text-ink-400">{hint}</div>}
-            </div>
-          )}
-          {(onAdd || canEdit || canDelete) && !q && (
-            <div className={`border-t border-ink-100 ${shown.length ? 'mt-1 pt-1' : ''}`}>
-              {adding && onAdd ? (
-                <div className="px-2 py-1">
-                  <div className="flex items-center gap-1">
-                    <input autoFocus aria-label="New entry" placeholder="New entry…" className={`${inputCls} !h-7 !py-0 text-sm`} value={newText}
-                      onChange={(e) => { setNewText(e.target.value); setError(''); }}
-                      onKeyDown={(e) => {
-                        e.stopPropagation();
-                        if (e.key === 'Enter') { e.preventDefault(); saveNew(); }
-                        if (e.key === 'Escape') { e.preventDefault(); setAdding(false); setNewText(''); }
-                      }} />
-                    <button type="button" aria-label="Add to the list" title="Add" disabled={busy || !newText.trim() || !!newHint} onClick={saveNew}
-                      className="grid h-6 w-6 shrink-0 place-items-center rounded text-brand-700 hover:bg-brand-50 disabled:text-ink-300"><Check size={14} /></button>
-                    <button type="button" aria-label="Cancel adding" title="Cancel" onClick={() => { setAdding(false); setNewText(''); }}
-                      className="grid h-6 w-6 shrink-0 place-items-center rounded text-ink-400 hover:bg-ink-100"><X size={14} /></button>
-                  </div>
-                  {newHint && <div className="pt-1 text-11 text-ink-400">{newHint}</div>}
-                </div>
-              ) : (
-                <div className="flex items-center gap-1 px-1.5">
-                  {onAdd && (
-                    <button type="button" onClick={() => { setAdding(true); setEditing(null); setMode(''); setError(''); }}
-                      className="flex items-center gap-1.5 whitespace-nowrap rounded px-2 py-1.5 text-sm font-medium text-brand-700 hover:bg-brand-50">
-                      <Plus size={14} /> Add new…
-                    </button>
-                  )}
-                  <span className="flex-1" />
-                  {canEdit && (
-                    <button type="button" aria-pressed={mode === 'edit'} onClick={() => toggleMode('edit')}
-                      className={`flex items-center gap-1 whitespace-nowrap rounded px-2 py-1.5 text-sm font-medium ${mode === 'edit' ? 'bg-brand-600 text-white' : 'text-ink-600 hover:bg-ink-50'}`}>
-                      <Pencil size={13} /> {mode === 'edit' ? 'Done' : 'Edit'}
-                    </button>
-                  )}
-                  {canDelete && (
-                    <button type="button" aria-pressed={mode === 'delete'} onClick={() => toggleMode('delete')}
-                      className={`flex items-center gap-1 whitespace-nowrap rounded px-2 py-1.5 text-sm font-medium ${mode === 'delete' ? 'bg-red-600 text-white' : 'text-ink-600 hover:bg-red-50 hover:text-red-600'}`}>
-                      <Trash2 size={13} /> {mode === 'delete' ? 'Done' : 'Delete'}
-                    </button>
-                  )}
-                </div>
-              )}
-            </div>
-          )}
-          {error && <div className="px-3 py-1.5 text-11 text-red-600">{error}</div>}
-        </div>
-      )}
+      {floating ? list && createPortal(list, document.body) : list}
     </div>
   );
 }

@@ -14,9 +14,14 @@ import PatientList from './pages/registration/PatientList';
 import EmployeeRegistration from './pages/registration/EmployeeRegistration';
 import ConfirmPatient from './pages/booking/ConfirmPatient';
 import ConfirmList from './pages/booking/ConfirmList';
+import VitalSigns from './pages/booking/VitalSigns';
 import FollowUp from './pages/booking/FollowUp';
 import TokenGeneration from './pages/booking/TokenGeneration';
 import Booking from './pages/booking/Booking';
+import ExamineQueue from './pages/examine/ExamineQueue';
+import PatientHistory from './pages/examine/PatientHistory';
+import PatientBill from './pages/billing/PatientBill';
+import Courier from './pages/billing/Courier';
 
 function Guard({ k, children }) {
   const { screens } = useAuth();
@@ -42,7 +47,12 @@ const ROUTES = [
   ['booking/book', 'booking', Booking],
   ['booking/confirm', 'confirmPatient', ConfirmPatient],
   ['booking/list', 'confirmList', ConfirmList],
+  ['booking/vitals', 'vitals', VitalSigns],
   ['booking/follow-up', 'followUp', FollowUp],
+  ['doctor/examine', 'examine', ExamineQueue],
+  ['doctor/history', 'patientHistory', PatientHistory],
+  ['billing/patient', 'billing', PatientBill],
+  ['billing/courier', 'courier', Courier],
 ];
 
 export default function App() {

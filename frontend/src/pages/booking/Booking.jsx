@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { Ticket, Search, Printer, XCircle, CalendarX2, RefreshCw, ArrowLeftRight, UserPlus, Save } from 'lucide-react';
 import api, { errMsg } from '../../lib/api';
 import { useAuth } from '../../lib/auth';
+import { BranchField, rememberBranch, useBranches } from '../../lib/branches';
 import ReferralSelect from '../../components/ReferralSelect';
 import { useWhatsAppOption, waResult } from '../../components/WhatsAppOption';
 import { fClock, fDate, today } from '../../lib/fmt';
@@ -23,7 +24,9 @@ function printSlip(clinic, data, slot, bk) {
     @page{size:80mm auto;margin:4mm}
   </style></head><body>
     <div class="c">${esc(clinic?.ClinicName || 'Care Multispeciality')}</div>
-    ${clinic?.ContactNo ? `<div class="s">${esc(clinic.ContactNo)}</div>` : ''}
+    ${bk.BranchName ? `<div style="font-size:14px;font-weight:bold;margin-top:2px">${esc(bk.BranchName)}</div>` : ''}
+    ${bk.BranchAddress ? `<div class="s">${esc(bk.BranchAddress)}</div>` : ''}
+    ${bk.BranchContactNo || clinic?.ContactNo ? `<div class="s">${esc(bk.BranchContactNo || clinic.ContactNo)}</div>` : ''}
     <div class="s" style="margin-top:10px">${esc((slot.VisitType || 'Clinic').toUpperCase())} TOKEN NO</div>
     <div class="t">${slot.TokenNo}</div>
     <div style="font-size:15px;font-weight:bold">${esc(fClock(slot.Time))}</div>
@@ -76,6 +79,7 @@ export default function Booking() {
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(false);
   const [slot, setSlot] = useState(null); // token being booked or viewed
+  const branches = useBranches();
 
   const load = async () => {
     if (!date) return;
@@ -86,10 +90,10 @@ export default function Booking() {
 
 
   return (
-    <div className="w-full">
+    <div className="fit w-full">
       <PageHeader title="Booking" subtitle="Click a free token to book, or a booked one to print or cancel" />
 
-      <div className="card !pt-3 !pb-4">
+      <div className="card fit-box !pt-3 !pb-4">
         <div className="mb-3 flex flex-wrap items-center gap-2 border-b border-ink-100 pb-3">
           <Input type="date" className="!w-40" min={today()} value={date} onChange={(e) => setDate(e.target.value && e.target.value < today() ? today() : e.target.value)} />
           <Button variant="secondary" size="sm" onClick={() => setDate(today())}>Today</Button>
@@ -110,7 +114,7 @@ export default function Booking() {
           </div>
         )}
         {data?.schedule && (data.works || data.groups.some((g) => g.slots.length)) && (
-          <div className="grid gap-4 lg:grid-cols-2">
+          <div className="fit-scroll grid gap-4 lg:grid-cols-2">
             {columnsOf(data.groups).map((c) => {
               const free = c.slots.filter((s) => !s.Booking).length;
               return (
@@ -125,7 +129,7 @@ export default function Booking() {
                       <div className="grid grid-cols-3 gap-1 sm:grid-cols-4 2xl:grid-cols-6">
                         {c.slots.map((s) => (
                           <button key={s.TokenNo} type="button" onClick={() => setSlot({ ...s, VisitType: c.VisitType })}
-                            title={s.Booking ? `${s.Booking.PatientName} · ${fClock(s.Time)}` : `Free · ${fClock(s.Time)}`}
+                            title={s.Booking ? [s.Booking.PatientName, s.Booking.BranchName, fClock(s.Time)].filter(Boolean).join(' · ') : `Free · ${fClock(s.Time)}`}
                             className={`rounded-md border px-1.5 py-0.5 text-left transition-colors ${s.Booking
                               ? 'border-sky-700 bg-sky-600 shadow-sm hover:bg-sky-700'
                               : 'border-emerald-300 bg-white hover:border-emerald-500 hover:bg-emerald-50'}`}>
@@ -151,7 +155,7 @@ export default function Booking() {
         title={slot && `${[slot.VisitType, slot.Session].filter(Boolean).join(' ')} Token ${slot.TokenNo} · ${fClock(slot.Time)}${slot.Booking ? '' : ' · Book'}`}>
         {slot && (slot.Booking
           ? <TokenDetails data={data} slot={slot} clinic={clinic} onChanged={() => { setSlot(null); load(); }} />
-          : <IssueToken data={data} slot={slot} clinic={clinic} onDone={() => { setSlot(null); load(); }} />)}
+          : <IssueToken data={data} slot={slot} clinic={clinic} branches={branches} onDone={() => { setSlot(null); load(); }} />)}
       </Modal>
     </div>
   );
@@ -172,6 +176,7 @@ function TokenDetails({ data, slot, clinic, onChanged }) {
         <div><span className="text-ink-500">Patient: </span><span className="font-medium">{bk.PatientName}</span> <span className="font-mono text-xs text-ink-400">{bk.PatientCode}</span></div>
         <div><span className="text-ink-500">Mobile: </span>{bk.MobileNo || '—'}</div>
         <div><span className="text-ink-500">Type: </span>{bk.BookingType} · {slot.VisitType}</div>
+        {bk.BranchName && <div><span className="text-ink-500">Branch: </span><span className="font-medium">{bk.BranchName}</span></div>}
         <div><span className="text-ink-500">Status: </span><Badge color={STATUS_COLOR[bk.Status]}>{bk.Status}</Badge></div>
         {bk.Notes && <div className="sm:col-span-2"><span className="text-ink-500">Notes: </span>{bk.Notes}</div>}
       </div>
@@ -264,18 +269,22 @@ function MoveToken({ data, slot, clinic, onCancel, onDone }) {
 }
 
 // Quick patient registration inside the booking popup; the saved patient is then picked for the token.
-function NewPatient({ initial, onCancel, onSaved }) {
+function NewPatient({ initial, branches, onCancel, onSaved }) {
   const toast = useToast();
   const [p, setP] = useState({ Name: initial.name || '', MobileNo: initial.mobile || '', Age: '', Gender: '', Referral: '', Address: '' });
   const [busy, setBusy] = useState(false);
+  const showBranch = branches.active.length > 0;
+  const branchId = p.BranchId ?? branches.pickDefault();
   const set = (k) => (e) => setP({ ...p, [k]: e.target.value });
   const save = async (e) => {
     e?.preventDefault();
     if (!p.Name.trim()) return toast('Name is required', 'error');
     if (p.MobileNo && p.MobileNo.length !== 10) return toast('Mobile No must be 10 digits', 'error');
+    if (showBranch && !branchId) return toast('Select a branch', 'error');
     setBusy(true);
     try {
-      const row = (await api.post('/patients', p)).data;
+      const row = (await api.post('/patients', { ...p, BranchId: branchId })).data;
+      rememberBranch(branchId);
       toast(`Patient ${row.PatientCode || ''} registered`);
       onSaved(row);
     } catch (err) { toast(errMsg(err), 'error'); } finally { setBusy(false); }
@@ -291,7 +300,8 @@ function NewPatient({ initial, onCancel, onSaved }) {
           <Select value={p.Gender} onChange={set('Gender')}><option value="">—</option><option>Male</option><option>Female</option><option>Other</option></Select>
         </Field>
         <div className="sm:col-span-2"><span className="label">Referral</span><ReferralSelect value={p.Referral} onChange={(v) => setP({ ...p, Referral: v })} /></div>
-        <Field label="Address" className="sm:col-span-4"><Textarea rows={2} value={p.Address} onChange={set('Address')} /></Field>
+        {showBranch && <BranchField className="sm:col-span-2" branches={branches} required value={branchId} onChange={(v) => setP({ ...p, BranchId: v })} />}
+        <Field label="Address" className={showBranch ? 'sm:col-span-2' : 'sm:col-span-4'}><Textarea rows={showBranch ? 1 : 2} value={p.Address} onChange={set('Address')} /></Field>
       </div>
       <div className="flex justify-end gap-2">
         <Button type="button" variant="secondary" onClick={onCancel}>Back to Search</Button>
@@ -301,7 +311,7 @@ function NewPatient({ initial, onCancel, onSaved }) {
   );
 }
 
-function IssueToken({ data, slot, clinic, onDone }) {
+function IssueToken({ data, slot, clinic, branches, onDone }) {
   const toast = useToast();
   const [q, setQ] = useState({ name: '', mobile: '' });
   const [rows, setRows] = useState(null);
@@ -312,6 +322,10 @@ function IssueToken({ data, slot, clinic, onDone }) {
   const [adding, setAdding] = useState(false); // registering a new patient
   const wa = useWhatsAppOption(); // WhatsApp message on Book
   useEffect(() => { api.get('/employees', { params: { type: 'Doctor' } }).then((r) => setDoctors(r.data)); }, []);
+
+  const showBranch = branches.active.length > 0;
+  // The patient's own branch is filled in, else this computer's last one; staff can change it for this visit.
+  const branchId = f.BranchId ?? branches.pickDefault(sel?.BranchId);
 
   const search = async (e) => {
     e?.preventDefault();
@@ -331,9 +345,11 @@ function IssueToken({ data, slot, clinic, onDone }) {
     else setSel(r);
   };
   const issue = async (print) => {
+    if (showBranch && !branchId) return toast('Select a branch', 'error');
     setBusy(true);
     try {
-      const bk = (await api.post('/tokens', { Date: data.date, TokenNo: slot.TokenNo, VisitType: slot.VisitType, PatientId: sel.PatientId, ...f, ...wa.payload() })).data;
+      const bk = (await api.post('/tokens', { Date: data.date, TokenNo: slot.TokenNo, VisitType: slot.VisitType, PatientId: sel.PatientId, ...f, BranchId: branchId, ...wa.payload() })).data;
+      rememberBranch(branchId);
       toast(`${slot.VisitType} token ${slot.TokenNo} booked for ${sel.Name}`);
       waResult(toast, bk.whatsapp);
       if (print) printSlip(clinic, data, slot, bk);
@@ -348,7 +364,7 @@ function IssueToken({ data, slot, clinic, onDone }) {
           <span><span className="text-xs text-ink-500">Patient ID: </span><span className="font-mono font-semibold text-brand-800">{sel.PatientCode}</span></span>
           <span><span className="text-xs text-ink-500">Name: </span><span className="font-medium">{sel.Name}</span></span>
           <span><span className="text-xs text-ink-500">Mobile: </span>{sel.MobileNo || '—'}</span>
-          <button type="button" className="ml-auto text-xs text-brand-700 underline" onClick={() => setSel(null)}>Change patient</button>
+          <button type="button" className="ml-auto text-xs text-brand-700 underline" onClick={() => { setSel(null); setF({ ...f, BranchId: undefined }); }}>Change patient</button>
         </div>
         <div className="grid gap-4 sm:grid-cols-3">
           <Field label="Type">
@@ -362,6 +378,7 @@ function IssueToken({ data, slot, clinic, onDone }) {
               {doctors.map((d) => <option key={d.EmployeeId} value={d.EmployeeId}>{d.Name}</option>)}
             </Select>
           </Field>
+          {showBranch && <BranchField branches={branches} required value={branchId} onChange={(v) => setF({ ...f, BranchId: v })} />}
           <Field label="Notes" className="sm:col-span-3"><Textarea rows={1} value={f.Notes} onChange={(e) => setF({ ...f, Notes: e.target.value })} placeholder="Reason for visit (optional)" /></Field>
         </div>
         <div className="flex flex-wrap items-center justify-end gap-2">
@@ -374,7 +391,7 @@ function IssueToken({ data, slot, clinic, onDone }) {
   }
   return (
     <div className="space-y-3">
-      {adding && <NewPatient initial={q} onCancel={() => setAdding(false)} onSaved={(p) => { setAdding(false); pick(p); }} />}
+      {adding && <NewPatient initial={q} branches={branches} onCancel={() => setAdding(false)} onSaved={(p) => { setAdding(false); pick(p); }} />}
       {!adding && <form onSubmit={search} className="grid items-end gap-3 sm:grid-cols-[1fr_1fr_auto_auto]">
         <Field label="Patient Name"><Input autoFocus value={q.name} onChange={(e) => setQ({ ...q, name: e.target.value })} /></Field>
         <Field label="Mobile No"><Input inputMode="numeric" value={q.mobile} onChange={(e) => setQ({ ...q, mobile: e.target.value.replace(/\D/g, '') })} /></Field>

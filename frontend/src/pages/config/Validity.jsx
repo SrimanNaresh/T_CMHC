@@ -26,9 +26,9 @@ export default function Validity() {
   };
 
   return (
-    <div className="w-full">
+    <div className="fit w-full">
       <PageHeader title="Subscription" subtitle="Software subscription period. When it ends, only Admin users can log in." />
-      <Card title={f.ValidityId ? 'Edit Plan' : 'Add Plan'}>
+      <Card className="mb-3 !pb-4" title={f.ValidityId ? 'Edit Plan' : 'Add Plan'}>
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
           <Field label="Plan" required>
             <Select value={f.PlanName} onChange={(e) => setPlan(e.target.value)}>
@@ -38,14 +38,13 @@ export default function Validity() {
           </Field>
           <Field label="Start Date" required><Input type="date" value={f.StartDate} onChange={(e) => setF({ ...f, StartDate: e.target.value, EndDate: PLANS[f.PlanName] ? addDays(e.target.value, PLANS[f.PlanName]) : f.EndDate })} /></Field>
           <Field label="End Date" required><Input type="date" value={f.EndDate} onChange={(e) => setF({ ...f, EndDate: e.target.value })} /></Field>
-          <Field label="Notes" className="sm:col-span-full"><Textarea rows={2} value={f.Notes || ''} onChange={(e) => setF({ ...f, Notes: e.target.value })} /></Field>
+          <Field label="Notes"><Textarea rows={1} value={f.Notes || ''} onChange={(e) => setF({ ...f, Notes: e.target.value })} /></Field>
         </div>
-        <div className="mt-4 flex justify-end gap-2">
+        <div className="mt-3 flex justify-end gap-2">
           {f.ValidityId && <Button variant="secondary" icon={RotateCcw} onClick={() => setF(blank())}>Cancel</Button>}
           <Button icon={Save} loading={busy} onClick={save}>Save</Button>
         </div>
       </Card>
-      <div className="mt-5">
         <Table keyField="ValidityId" rows={rows} columns={[
           { label: 'Plan', key: 'PlanName' },
           { label: 'Start Date', render: (r) => fDate(r.StartDate) },
@@ -60,7 +59,6 @@ export default function Validity() {
               <Button size="sm" variant="ghost" icon={Trash2} onClick={() => del(r)} />
             </div>) },
         ]} />
-      </div>
     </div>
   );
 }

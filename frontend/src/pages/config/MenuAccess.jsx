@@ -26,9 +26,9 @@ export default function MenuAccess() {
   };
 
   return (
-    <div>
+    <div className="fit">
       <PageHeader title="Access Permissions" subtitle="Select a user on the left, then tick the screens they may open" />
-      <div className="grid gap-5 lg:grid-cols-[280px_1fr]">
+      <div className="fit-grid grid gap-4 lg:grid-cols-[280px_1fr]">
         <Card title="User Name" className="self-start">
           <div className="-m-2 space-y-1">
             {users.map((u) => (
@@ -41,7 +41,7 @@ export default function MenuAccess() {
             ))}
           </div>
         </Card>
-        <Card title={sel ? `Screen Name — ${sel.UserName}` : 'Screen Name'}
+        <Card className="self-start" title={sel ? `Screen Name — ${sel.UserName}` : 'Screen Name'}
           actions={sel && sel.Role !== 'Admin' && (
             <div className="flex gap-2">
               <Button size="sm" variant="secondary" onClick={() => setChecked(new Set(ALL_SCREENS.map((s) => s.key)))}>Select all</Button>
@@ -51,7 +51,7 @@ export default function MenuAccess() {
             : sel.Role === 'Admin' ? <p className="py-10 text-center text-ink-500">Admin users always have access to every screen.</p>
               : (
                 <>
-                  <div className="grid gap-5 sm:grid-cols-2">
+                  <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
                     {MENU.map((g) => {
                       const all = g.items.every((i) => checked.has(i.key));
                       return (
@@ -72,7 +72,7 @@ export default function MenuAccess() {
                       );
                     })}
                   </div>
-                  <div className="mt-5 flex justify-end"><Button icon={Save} loading={busy} onClick={save}>Save Access</Button></div>
+                  <div className="mt-4 flex justify-end"><Button icon={Save} loading={busy} onClick={save}>Save Access</Button></div>
                 </>
               )}
         </Card>
