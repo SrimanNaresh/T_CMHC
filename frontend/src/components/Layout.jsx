@@ -235,15 +235,16 @@ function SideNav() {
   );
 }
 
-/* ---------- Phone / tablet: Menu button bottom-right, opening a launcher of icon tiles ---------- */
-function MenuTile({ item, tone, query }) {
+/* ---------- Phone / tablet: Menu button bottom-right, opening every screen, with section filters on the right ---------- */
+function MenuRow({ item, tone, query, n }) {
   const Icon = item.icon;
   return (
-    <NavLink to={item.path}
-      className={({ isActive }) => `flex min-w-0 flex-col items-center gap-1 rounded-xl px-0.5 py-1.5 text-center transition active:scale-95 ${isActive ? 'bg-brand-50 ring-1 ring-brand-200' : 'hover:bg-ink-50'}`}>
+    <NavLink to={item.path} style={{ animationDelay: `${n * 30}ms` }}
+      className={({ isActive }) => `menu-item-in flex min-w-0 items-center gap-2.5 rounded-xl px-2 py-1.5 transition-colors ${isActive ? 'bg-brand-50 text-brand-700' : 'text-ink-800 hover:bg-ink-50 active:bg-ink-100'}`}>
       {({ isActive }) => (<>
-        <span className={`grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-gradient-to-br text-white shadow-[0_4px_10px_-4px_rgba(15,23,42,0.45),inset_0_1px_0_rgba(255,255,255,0.25)] ${tone.grad}`}><Icon size={17} /></span>
-        <span className={`w-full text-11 leading-tight ${isActive ? 'font-bold text-brand-700' : 'font-medium text-ink-800'}`}><Highlight text={item.label} query={query} /></span>
+        <span className={`grid h-8 w-8 shrink-0 place-items-center rounded-lg ${tone.chip}`}><Icon size={16} /></span>
+        <span className={`min-w-0 flex-1 truncate text-14 max-[359px]:text-13 ${isActive ? 'font-bold' : 'font-semibold'}`}><Highlight text={item.label} query={query} /></span>
+        {isActive ? <span className="h-2 w-2 shrink-0 rounded-full bg-brand-600" /> : <ChevronRight size={14} className="shrink-0 text-ink-300 max-[359px]:hidden" />}
       </>)}
     </NavLink>
   );
@@ -256,18 +257,21 @@ function MobileMenu() {
   const navigate = useNavigate();
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
+  const [section, setSection] = useState(null); // the section picked on the right; null = all of them
   useEffect(() => setOpen(false), [pathname]);
   useEffect(() => {
-    if (!open) { setQuery(''); return undefined; }
+    if (!open) { setQuery(''); setSection(null); return undefined; }
     const esc = (e) => { if (e.key === 'Escape') setOpen(false); };
     document.addEventListener('keydown', esc);
     return () => document.removeEventListener('keydown', esc);
   }, [open]);
   const q = query.trim().toLowerCase();
-  // Search matches a screen name or its section name.
+  // Every section shows until one is picked; search looks through them all, by screen name or section name.
   const shown = menu
-    .map((g) => ({ ...g, items: q && !g.group.toLowerCase().includes(q) ? g.items.filter((i) => i.label.toLowerCase().includes(q)) : g.items }))
+    .filter((g) => q || !section || g.group === section)
+    .map((g) => ({ ...g, items: q ? g.items.filter((i) => `${g.group} ${i.label}`.toLowerCase().includes(q)) : g.items }))
     .filter((g) => g.items.length);
+  const pickSection = (name) => { setQuery(''); setSection(name === section ? null : name); };
   const openFirst = (e) => {
     if (e.key !== 'Enter' || !q || !shown.length) return;
     setOpen(false);
@@ -294,30 +298,37 @@ function MobileMenu() {
                 <LayoutDashboard size={14} /> Dashboard
               </NavLink>
             </div>
-            {/* Every screen at once, a section to a row; sections of one or two screens share a row. */}
-            <div className="grid min-h-0 flex-1 auto-rows-max grid-cols-2 gap-x-3 gap-y-1 overflow-y-auto px-2.5 py-2">
-              {shown.length === 0 && (
-                <div className="col-span-2 flex flex-col items-center px-4 py-8 text-center">
-                  <Search size={20} className="mb-2 text-ink-300" />
-                  <p className="text-13 font-medium text-ink-600">No screens match your search</p>
-                  <button type="button" onClick={() => setQuery('')} className="mt-2 text-12 font-semibold text-brand-700">Clear search</button>
-                </div>
-              )}
-              {shown.map((g, gi) => {
-                const tone = TONES[g.tone];
-                const half = g.items.length <= 2;
-                return (
-                  <section key={g.group} className={`menu-item-in ${half ? '' : 'col-span-2'}`} style={{ animationDelay: `${(gi + 1) * 35}ms` }}>
-                    <div className="flex items-center gap-2 px-1">
-                      <h3 className={`text-11 font-bold ${tone.text}`}>{g.group}</h3>
-                      <span className="h-px flex-1 bg-ink-100" />
-                    </div>
-                    <div className={`grid gap-x-1 ${half ? 'grid-cols-2' : g.items.length === 5 ? 'grid-cols-5' : 'grid-cols-4'}`}>
-                      {g.items.map((i) => <MenuTile key={i.key} item={i} tone={tone} query={q} />)}
-                    </div>
+            {/* Screens on the left, section filters on the right. The height stays put when filtering. */}
+            <div className="flex h-[23rem] min-h-0 shrink">
+              <div key={q ? 'search' : section || 'all'} className="fit-scroll min-w-0 flex-1 overflow-y-auto px-2 pb-2">
+                {shown.map((g) => (
+                  <section key={g.group}>
+                    <h3 className={`sticky top-0 z-10 flex items-center gap-2 bg-white px-2 pb-1 pt-2 text-12 font-bold ${TONES[g.tone].text}`}>
+                      {g.group}<span className="h-px flex-1 bg-ink-100" />
+                    </h3>
+                    {g.items.map((i, n) => <MenuRow key={i.key} item={i} tone={TONES[g.tone]} query={q} n={n} />)}
                   </section>
-                );
-              })}
+                ))}
+                {shown.length === 0 && (
+                  <div className="flex flex-col items-center px-4 py-8 text-center">
+                    <Search size={20} className="mb-2 text-ink-300" />
+                    <p className="text-13 font-medium text-ink-600">No screens match your search</p>
+                    <button type="button" onClick={() => setQuery('')} className="mt-2 text-12 font-semibold text-brand-700">Clear search</button>
+                  </div>
+                )}
+              </div>
+              <div className="no-scrollbar flex w-[5.4rem] shrink-0 flex-col gap-1 overflow-y-auto border-l border-ink-100 bg-ink-50 p-1.5">
+                {[{ group: 'All', icon: LayoutGrid, tone: 'brand' }, ...menu].map((g) => {
+                  const Icon = g.icon;
+                  const on = !q && g.group === (section || 'All');
+                  return (
+                    <button key={g.group} type="button" aria-pressed={on} onClick={() => pickSection(g.group === 'All' ? null : g.group)}
+                      className={`flex min-h-[2.1rem] flex-1 flex-col items-center justify-center gap-0.5 rounded-xl text-11 leading-tight font-semibold transition-colors ${on ? `bg-gradient-to-br text-white shadow-sm ${TONES[g.tone].grad}` : 'text-ink-600 hover:bg-white'}`}>
+                      <Icon size={17} className={on ? '' : TONES[g.tone].text} />{g.group}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
             {/* Search at the bottom, within thumb reach. */}
             <div className="shrink-0 border-t border-ink-100 bg-ink-50/70 p-2">
